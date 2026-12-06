@@ -9,6 +9,7 @@ remain internal implementation details.
 """
 
 from .asr import ASR
+from .cohere_asr import CohereASR
 from .decoder.ctc_decoder import CTCGreedyDecoder
 from .decoder.parakeet_tdt_decoder import ParakeetModifiedBeamSearchDecoder
 from .decoder.postprocessor import PostProcessor
@@ -17,6 +18,7 @@ from .encoder.encoder import Encoder
 
 __all__ = [
     "ASR",
+    "CohereASR",
     "Encoder",
     "CTCGreedyDecoder",
     "ZipformerModifiedBeamSearchDecoder",

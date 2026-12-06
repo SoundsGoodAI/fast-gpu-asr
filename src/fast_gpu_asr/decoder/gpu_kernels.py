@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright SoundsGoodAI 2026 - Daniil Kulko
 
-"""CuPy-compiled CUDA kernels for CTC, Zipformer, and Parakeet decoding.
+"""CuPy-compiled CUDA kernels for CTC, Zipformer, Parakeet, and AED decoding.
 
 Runtime validation bounds fixed engine tensors and configured search tables to
 signed 32-bit indexing, while kernels clamp device-resident output lengths. The
@@ -1922,4 +1922,88 @@ TDT_FINALIZE_KERNEL = cp.RawKernel(
     "tdt_finalize",
     options=("--std=c++20",),
     backend="nvcc",
+)
+
+# Advance every unfinished row by one position (one block per row). Outside the
+# prompt the next input is the greedy token (first maximum, as torch.argmax),
+# which is appended to the time-major history; inside it is the next prompt
+# token. A row finishes at EOS or at the last position and then stays put.
+AED_ADVANCE_MODULE = cp.RawModule(
+    code=r"""
+    #include <cuda_bf16.h>
+    #include <cuda_fp16.h>
+
+    template <typename T>
+    __global__ void advance(const T* logits, int vocab, int prompt_length, int batch, int eos,
+        long long last_position, long long* positions, int* current, int* history, int* finished)
+    {
+        __shared__ float best_values[256];
+        __shared__ int best_indices[256];
+        const int row = blockIdx.x;
+        if (finished[row])
+            return;
+        const T* row_logits = logits + (long long)row * vocab;
+        float best = -__int_as_float(0x7f800000);
+        int index = vocab;
+        for (int i = threadIdx.x; i < vocab; i += blockDim.x)
+        {
+            const float value = static_cast<float>(row_logits[i]);
+            if (value > best)
+            {
+                best = value;
+                index = i;
+            }
+        }
+        best_values[threadIdx.x] = best;
+        best_indices[threadIdx.x] = index;
+        __syncthreads();
+        for (int stride = blockDim.x / 2; stride > 0; stride /= 2)
+        {
+            if (threadIdx.x < stride)
+            {
+                const float other = best_values[threadIdx.x + stride];
+                const int other_index = best_indices[threadIdx.x + stride];
+                const float mine = best_values[threadIdx.x];
+                if (other > mine || (other == mine && other_index < best_indices[threadIdx.x]))
+                {
+                    best_values[threadIdx.x] = other;
+                    best_indices[threadIdx.x] = other_index;
+                }
+            }
+            __syncthreads();
+        }
+        if (threadIdx.x != 0)
+            return;
+        const long long position = positions[row] + 1;
+        if (position >= prompt_length)
+        {
+            history[position * batch + row] = best_indices[0];
+            finished[row] = best_indices[0] == eos || position >= last_position;
+        }
+        current[row] = history[position * batch + row];
+        positions[row] = position;
+    }
+    """,
+    options=("-std=c++17",),
+    name_expressions=("advance<__nv_bfloat16>", "advance<__half>"),
+)
+
+AED_GATHER_CROSS_KERNEL = cp.RawKernel(
+    r"""
+    extern "C" __global__ void gather_cross(const unsigned short* input, unsigned short* output,
+        const int* rows, int heads, int input_frames, int frames, int dim, long long total)
+    {
+        const long long index = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+        if (index >= total)
+            return;
+        const int channel = index % dim;
+        const int frame = (index / dim) % frames;
+        const int head = (index / ((long long)dim * frames)) % heads;
+        const int row = index / ((long long)dim * frames * heads);
+        const long long source =
+            (((long long)rows[row] * heads + head) * input_frames + frame) * dim + channel;
+        output[index] = input[source];
+    }
+    """,
+    "gather_cross",
 )

@@ -10,6 +10,8 @@ DECODER_TYPES = (
     "transducer_greedy_search",
     "ctc_greedy_search",
 )
+COHERE_SAMPLE_RATE = 16000
+MODEL_TYPE_COHERE = "cohere_asr"
 MODEL_TYPE_PARAKEET = "parakeet_asr"
 MODEL_TYPE_ZIPFORMER = "zipformer_asr"
 PRECISION_DTYPES = {
@@ -20,6 +22,23 @@ PRECISION_DTYPES = {
 TRANSDUCER_DECODER_TYPES = DECODER_TYPES[:2]
 
 # Model bundle artifacts.
+COHERE_CROSS_KV_ONNX_FILE = "cross_kv.onnx"
+COHERE_CROSS_KV_TENSORRT_FILE = "cross_kv.trt"
+COHERE_DECODER_ONNX_FILE = "aed_decoder_{capacity}.onnx"
+COHERE_DECODER_TENSORRT_FILE = "aed_decoder_{capacity}.trt"
+COHERE_FP8_SCALES_FILE = "fp8_scales.safetensors"
+COHERE_FP8_SCALES_FORMAT = "fast-gpu-asr.cohere-fp8-scales.v2"
+# v2 adds the ``keep_layers`` metadata: comma-separated linear layers left in the
+# model precision, which have no amax. v1 files quantize every linear layer.
+COHERE_FP8_SCALES_FORMATS = (
+    "fast-gpu-asr.cohere-fp8-scales.v1",
+    COHERE_FP8_SCALES_FORMAT,
+)
+COHERE_ENCODER_ONNX_FILE = "cohere_encoder.onnx"
+COHERE_ENCODER_TENSORRT_FILE = "cohere_encoder.trt"
+COHERE_TAIL_ENCODER_ONNX_FILE = "cohere_encoder_tail.onnx"
+COHERE_TAIL_ENCODER_TENSORRT_FILE = "cohere_encoder_tail.trt"
+COHERE_TOKENIZER_FILE = "tokenizer.json"
 MODEL_CONFIG_FILE = "model_config.yaml"
 PARAKEET_DECODER_ONNX_FILE = "tdt_decoder.onnx"
 PARAKEET_DECODER_TENSORRT_FILE = "tdt_decoder.trt"
@@ -34,6 +53,10 @@ ZIPFORMER_TENSORRT_FILE = "zipformer.trt"
 
 # ONNX and TensorRT plugin identifiers.
 ONNX_OPSET_VERSION = 20
+# ONNX Attention (opset 23+) maps to TensorRT IAttention.
+COHERE_ONNX_OPSET_VERSION = 24
+DECODE_ATTENTION_PLUGIN_NAME = "decode_attention"
+DECODE_SELF_ATTENTION_PLUGIN_NAME = "decode_self_attention"
 PARAKEET_CONFORMER_CONVOLUTION_PLUGIN_NAME = "parakeet_conformer_convolution"
 PARAKEET_FEATURE_PLUGIN_NAME = "parakeet_feature_extractor"
 PARAKEET_RELATIVE_ATTENTION_PLUGIN_NAME = "parakeet_relative_attention"
