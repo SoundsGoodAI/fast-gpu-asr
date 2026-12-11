@@ -7,7 +7,7 @@ import onnx
 import pytest
 import torch
 
-from fast_gpu_asr.constants import COHERE_ONNX_OPSET_VERSION
+from fast_gpu_asr.constants import ONNX_OPSET_VERSION
 from fast_gpu_asr.export.model.cohere.fp8 import (
     FP8_MAX,
     FP8Linear,
@@ -96,7 +96,7 @@ def test_fp8_linear_exports_fp32_scales(tmp_path, dtype, onnx_dtype) -> None:
             path,
             input_names=("x",),
             output_names=("y",),
-            opset_version=COHERE_ONNX_OPSET_VERSION,
+            opset_version=ONNX_OPSET_VERSION,
         )
 
     graph = onnx.load(path).graph

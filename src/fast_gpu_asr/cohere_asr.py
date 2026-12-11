@@ -17,7 +17,6 @@ from .constants import (
     COHERE_CROSS_KV_TENSORRT_FILE,
     COHERE_DECODER_TENSORRT_FILE,
     COHERE_ENCODER_TENSORRT_FILE,
-    COHERE_SAMPLE_RATE,
     COHERE_TAIL_ENCODER_TENSORRT_FILE,
     COHERE_TOKENIZER_FILE,
     MODEL_CONFIG_FILE,
@@ -33,20 +32,33 @@ from .utils import ASRInferenceError, ASRInitializationError
 NO_SPACE_LANGUAGES = ("ja", "zh")
 
 
+def _is_chinese_or_japanese_char(char: str) -> bool:
+    """Whether ``char`` is a CJK ideograph or Japanese kana (including halfwidth)."""
+
+    codepoint = ord(char)
+    return (
+        (0x4E00 <= codepoint <= 0x9FFF)
+        or (0x3400 <= codepoint <= 0x4DBF)
+        or (0x20000 <= codepoint <= 0x2A6DF)
+        or (0x2A700 <= codepoint <= 0x2B73F)
+        or (0x2B740 <= codepoint <= 0x2B81F)
+        or (0x2B820 <= codepoint <= 0x2CEAF)
+        or (0xF900 <= codepoint <= 0xFAFF)
+        or (0x2F800 <= codepoint <= 0x2FA1F)
+        or (0x3040 <= codepoint <= 0x30FF)
+        or (0x31F0 <= codepoint <= 0x31FF)
+        or (0xFF66 <= codepoint <= 0xFF9F)
+    )
+
+
 def is_chinese_or_japanese(text: str) -> bool:
     """Whether most letters are CJK ideographs or kana.
 
     This is the processor's guess for ``language="auto"``.
     """
 
-    names = [
-        unicodedata.name(c, "") for c in text if unicodedata.category(c).startswith("L")
-    ]
-    cjk = sum(
-        n.startswith(("CJK UNIFIED", "CJK COMPATIBILITY", "HIRAGANA", "KATAKANA"))
-        for n in names
-    )
-    return 2 * cjk > len(names)
+    letters = [c for c in text if unicodedata.category(c).startswith("L")]
+    return 2 * sum(_is_chinese_or_japanese_char(c) for c in letters) > len(letters)
 
 
 def split_long_audio(
@@ -167,13 +179,27 @@ class CohereASR:
         clips = self.batch_size + (
             self.tail_encoder.batch_size if self.tail_encoder else 0
         )
-        pool = cp.get_default_memory_pool()
-        self.transcribe_chunks(
-            [np.zeros(COHERE_SAMPLE_RATE, dtype=np.float32)] * clips,
-            self.prompt_ids(language, self.transcript_modes[0]),
+        min_samples = max(
+            self.encoder.min_samples,
+            self.tail_encoder.min_samples if self.tail_encoder else 0,
         )
-        cp.cuda.runtime.deviceSynchronize()
-        pool.free_all_blocks()
+        max_samples = min(
+            self.encoder.max_samples,
+            self.tail_encoder.max_samples
+            if self.tail_encoder
+            else self.encoder.max_samples,
+        )
+        warmup_samples = min(
+            max(self.config.model_samplerate, min_samples), max_samples
+        )
+        with self.device, self.stream:
+            pool = cp.get_default_memory_pool()
+            self.transcribe_chunks(
+                [np.zeros(warmup_samples, dtype=np.float32)] * clips,
+                self.prompt_ids(language, self.transcript_modes[0]),
+            )
+            self.stream.synchronize()
+            pool.free_all_blocks()
 
     @property
     def languages(self) -> tuple[str, ...]:

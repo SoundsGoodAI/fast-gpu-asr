@@ -12,6 +12,7 @@ dynamic in batch so the runtime can compact finished rows), plus the tokenizer a
 import argparse
 import json
 import logging
+import math
 import shutil
 from pathlib import Path
 
@@ -31,13 +32,13 @@ from ..constants import (
     COHERE_ENCODER_TENSORRT_FILE,
     COHERE_FP8_SCALES_FILE,
     COHERE_FP8_SCALES_FORMATS,
-    COHERE_ONNX_OPSET_VERSION,
     COHERE_SAMPLE_RATE,
     COHERE_TAIL_ENCODER_ONNX_FILE,
     COHERE_TAIL_ENCODER_TENSORRT_FILE,
     COHERE_TOKENIZER_FILE,
     MODEL_CONFIG_FILE,
     MODEL_TYPE_COHERE,
+    ONNX_OPSET_VERSION,
     PRECISION_DTYPES,
 )
 from .export_parakeet import get_subsampling_batch_partitions
@@ -147,20 +148,6 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--min-audio-seconds", type=float, default=0.1)
     parser.add_argument("--opt-audio-seconds", type=float, default=10.0)
-    parser.add_argument(
-        "--max-audio-seconds",
-        type=float,
-        default=None,
-        help="Longest encoder input; defaults to the processor's max_audio_clip_s "
-        "chunk size.",
-    )
-    parser.add_argument(
-        "--max-positions",
-        type=int,
-        default=None,
-        help="Decoder positions including the prompt; defaults to generation_config "
-        "max_length.",
-    )
     parser.add_argument("--optimization-level", type=int, default=5)
     parser.add_argument("--debug", action="store_true", help="Keep ONNX intermediates.")
     return parser.parse_args()
@@ -575,7 +562,7 @@ def export_models_to_onnx(
                 dynamic_shapes={"audio": {1: dyn}, "audio_lengths": {}},
                 input_names=("audio", "audio_lengths"),
                 output_names=("encoder_output", "encoder_output_lengths"),
-                opset_version=COHERE_ONNX_OPSET_VERSION,
+                opset_version=ONNX_OPSET_VERSION,
             )
         torch.onnx.export(
             cross_kv,
@@ -584,7 +571,7 @@ def export_models_to_onnx(
             dynamic_shapes={"encoder_output": {0: dyn, 1: dyn}},
             input_names=("encoder_output",),
             output_names=tuple(cross_names),
-            opset_version=COHERE_ONNX_OPSET_VERSION,
+            opset_version=ONNX_OPSET_VERSION,
         )
         cross_cache = tuple(
             torch.zeros(batch, heads, opt_frames, head_dim, dtype=dtype)
@@ -623,7 +610,7 @@ def export_models_to_onnx(
                     "logits",
                     *(f"updated_{name}" for name in self_names),
                 ),
-                opset_version=COHERE_ONNX_OPSET_VERSION,
+                opset_version=ONNX_OPSET_VERSION,
             )
 
 
@@ -732,8 +719,40 @@ def export_cohere(args: argparse.Namespace) -> None:
                 f"Unsupported feature extractor {key}={features[key]}, "
                 f"expected {value}."
             )
-    args.max_audio_seconds = args.max_audio_seconds or features["max_audio_clip_s"]
-    args.max_positions = args.max_positions or generation["max_length"]
+    max_audio_seconds = features["max_audio_clip_s"]
+    audio_seconds = (
+        args.min_audio_seconds,
+        args.opt_audio_seconds,
+        max_audio_seconds,
+    )
+    if (
+        not all(
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            for value in audio_seconds
+        )
+        or not 0.0 < audio_seconds[0] <= audio_seconds[1] <= audio_seconds[2]
+        or round(args.min_audio_seconds * COHERE_SAMPLE_RATE) < 1
+    ):
+        raise ValueError(
+            "Expected 0 < min_audio_seconds <= opt_audio_seconds <= "
+            f"max_audio_clip_s, got {audio_seconds}."
+        )
+    prompt = prompt_config(processor, tokenizer)
+    prompt_length = len(prompt["prefix_ids"]) + 2
+    max_positions = generation["max_length"]
+    if (
+        not isinstance(max_positions, int)
+        or isinstance(max_positions, bool)
+        or max_positions <= prompt_length
+    ):
+        raise ValueError(
+            f"Expected generation_config max_length > prompt length ({prompt_length}), "
+            f"got {max_positions}."
+        )
+    args.max_audio_seconds = max_audio_seconds
+    args.max_positions = max_positions
     # The decode attention plugins read only valid cache positions, so one step
     # engine with the full capacity is as fast as smaller ones.
     args.cache_capacities = [args.max_positions]
@@ -746,7 +765,6 @@ def export_cohere(args: argparse.Namespace) -> None:
     if args.fp8:
         quantize_encoder_fp8(encoder, args.model_dir)
 
-    prompt = prompt_config(processor, tokenizer)
     runtime_config = make_runtime_config(
         args, config, generation, features, prompt, source
     )

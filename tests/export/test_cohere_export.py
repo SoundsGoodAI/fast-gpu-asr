@@ -27,18 +27,19 @@ from fast_gpu_asr.constants import (
     COHERE_ENCODER_TENSORRT_FILE,
     COHERE_FP8_SCALES_FILE,
     COHERE_FP8_SCALES_FORMAT,
-    COHERE_ONNX_OPSET_VERSION,
     COHERE_TAIL_ENCODER_TENSORRT_FILE,
     COHERE_TOKENIZER_FILE,
     DECODE_ATTENTION_PLUGIN_NAME,
     DECODE_SELF_ATTENTION_PLUGIN_NAME,
     MODEL_CONFIG_FILE,
+    ONNX_OPSET_VERSION,
 )
 from fast_gpu_asr.export.calibrate_cohere import calibrate_cohere
 from fast_gpu_asr.export.export_cohere import (
     DEFAULT_PROMPT_SLOTS,
     EXPECTED_FEATURE_EXTRACTOR,
     export_cohere,
+    parse_args,
     prompt_config,
     state_dict_for_export,
 )
@@ -255,8 +256,6 @@ def export_args(model_dir: Path, output_dir: Path, **overrides) -> Namespace:
         "fp8": False,
         "min_audio_seconds": 0.1,
         "opt_audio_seconds": 0.5,
-        "max_audio_seconds": None,
-        "max_positions": None,
         "optimization_level": 5,
         "debug": True,
     }
@@ -378,7 +377,7 @@ def test_export_keeps_onnx_graphs_with_decode_attention_plugins_in_debug(
         opset.version
         for opset in onnx.load(output_dir / "cohere_encoder.onnx").opset_import
     }
-    assert COHERE_ONNX_OPSET_VERSION in opsets
+    assert ONNX_OPSET_VERSION in opsets
 
 
 ENCODER_LINEARS = {
@@ -552,3 +551,75 @@ def test_export_fp8_requires_valid_shipped_scales(
     )
     with pytest.raises(ValueError, match=COHERE_FP8_SCALES_FORMAT):
         export_cohere(args)
+
+
+@pytest.mark.parametrize("flag", ("--max-audio-seconds", "--max-positions"))
+def test_parse_args_rejects_removed_profile_override_flags(
+    monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "fast-gpu-asr-export-cohere",
+            "--model-dir",
+            "model",
+            "--output-dir",
+            "out",
+            "--batch-size",
+            "8",
+            flag,
+            "10",
+        ],
+    )
+    with pytest.raises(SystemExit):
+        parse_args()
+
+
+@pytest.mark.parametrize(
+    ("min_s", "opt_s"),
+    [
+        (0.0, 0.5),
+        (-0.1, 0.5),
+        (0.6, 0.5),
+        (0.1, 1.5),
+        (float("nan"), 0.5),
+        (0.1, float("inf")),
+    ],
+)
+def test_export_validates_audio_profile_seconds_before_export(
+    tmp_path: Path, min_s: float, opt_s: float
+) -> None:
+    model_dir = write_model_dir(tmp_path / "model")
+    output_dir = tmp_path / "bundle"
+    output_dir.mkdir()
+    sentinel = output_dir / "keep.txt"
+    sentinel.write_text("intact")
+
+    with pytest.raises(ValueError, match="min_audio_seconds <= opt_audio_seconds"):
+        export_cohere(
+            export_args(
+                model_dir,
+                output_dir,
+                min_audio_seconds=min_s,
+                opt_audio_seconds=opt_s,
+            )
+        )
+    assert sentinel.read_text() == "intact"
+
+
+@pytest.mark.parametrize("max_length", (5, 6))
+def test_export_rejects_max_length_not_exceeding_prompt_length(
+    tmp_path: Path, max_length: int
+) -> None:
+    model_dir = write_model_dir(tmp_path / "model")
+    (model_dir / "generation_config.json").write_text(
+        json.dumps({"max_length": max_length, "eos_token_id": len(PROMPT_TOKENS) - 1})
+    )
+    output_dir = tmp_path / "bundle"
+    output_dir.mkdir()
+    sentinel = output_dir / "keep.txt"
+    sentinel.write_text("intact")
+
+    with pytest.raises(ValueError, match="max_length > prompt length"):
+        export_cohere(export_args(model_dir, output_dir))
+    assert sentinel.read_text() == "intact"

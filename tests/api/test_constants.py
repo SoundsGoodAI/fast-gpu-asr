@@ -121,7 +121,7 @@ def test_serialized_model_contract_constants_are_stable() -> None:
 
 
 def test_shared_scalar_constants_are_stable() -> None:
-    assert isinstance(ONNX_OPSET_VERSION, int) and ONNX_OPSET_VERSION == 20
+    assert isinstance(ONNX_OPSET_VERSION, int) and ONNX_OPSET_VERSION == 24
     assert TENSORRT_PLUGIN_NAMESPACE == "fast_gpu_asr"
     assert isinstance(INT32_MAX, int) and INT32_MAX == 2_147_483_647
     assert isinstance(FLOAT32_MAX, float)

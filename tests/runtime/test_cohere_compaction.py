@@ -21,16 +21,20 @@ def test_compaction_grows_staging_smaller_than_the_remaining_rows() -> None:
     decoder.dtype = cp.dtype(cp.float16)
     decoder.stream = cp.cuda.get_current_stream()
     decoder.compaction_cache, decoder.staged = None, []
+    decoder.compact_decoder = object()
     decoder._bind = lambda *args: None
     batch, frames = 2, 3
     decoder._staging(batch * decoder.n_heads * frames * decoder.head_dim)
 
+    rng = np.random.default_rng(0)
     rows = _Rows(decoder.capacity_batch, decoder.max_positions)
     cache = [
-        cp.random.standard_normal((16, 1, 8, 4)).astype(cp.float16) for _ in range(4)
+        cp.asarray(rng.standard_normal((16, 1, 8, 4)).astype(np.float16))
+        for _ in range(4)
     ]
     cross = [
-        cp.random.standard_normal((16, 2, 6, 4)).astype(cp.float16) for _ in range(4)
+        cp.asarray(rng.standard_normal((16, 2, 6, 4)).astype(np.float16))
+        for _ in range(4)
     ]
     expected_cache = [array.copy() for array in cache]
     logits = cp.zeros((16, 10), dtype=cp.float16)

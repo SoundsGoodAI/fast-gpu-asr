@@ -52,9 +52,8 @@ ZIPFORMER_ONNX_FILE = "zipformer.onnx"
 ZIPFORMER_TENSORRT_FILE = "zipformer.trt"
 
 # ONNX and TensorRT plugin identifiers.
-ONNX_OPSET_VERSION = 20
 # ONNX Attention (opset 23+) maps to TensorRT IAttention.
-COHERE_ONNX_OPSET_VERSION = 24
+ONNX_OPSET_VERSION = 24
 DECODE_ATTENTION_PLUGIN_NAME = "decode_attention"
 DECODE_SELF_ATTENTION_PLUGIN_NAME = "decode_self_attention"
 PARAKEET_CONFORMER_CONVOLUTION_PLUGIN_NAME = "parakeet_conformer_convolution"

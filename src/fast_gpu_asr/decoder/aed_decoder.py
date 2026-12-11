@@ -153,7 +153,12 @@ class AEDGreedyDecoder:
             self.cross_kv = self.cross_kv_engine.create_execution_context()
             self.decoder_engine = get_engine(decoder_paths[self.capacity])
             self.decoder = self.decoder_engine.create_execution_context()
-            if self.cross_kv is None or self.decoder is None:
+            self.compact_decoder = self.decoder_engine.create_execution_context()
+            if (
+                self.cross_kv is None
+                or self.decoder is None
+                or self.compact_decoder is None
+            ):
                 raise ASRInferenceError(
                     "TensorRT could not create the AED decoder contexts."
                 )
@@ -243,26 +248,32 @@ class AEDGreedyDecoder:
 
     def _bind(
         self,
+        context: trt.IExecutionContext,
         rows: _Rows,
         cache: list[cp.ndarray],
         cross: list[cp.ndarray],
         logits: cp.ndarray,
     ) -> None:
-        decoder = self.decoder
         for name, array in zip(self.self_names, cache, strict=True):
-            self._set(decoder, name, array, True)
-            self._set(decoder, f"updated_{name}", array, False)
+            self._set(context, name, array, True)
+            self._set(context, f"updated_{name}", array, False)
         for name, array in zip(self.cross_names, cross, strict=True):
-            self._set(decoder, name, array, True)
-        self._set(decoder, "encoder_lengths", rows.encoder_lengths, True)
-        self._set(decoder, "input_ids", rows.current, True)
-        self._set(decoder, "write_indices", rows.positions, True)
-        self._set(decoder, "logits", logits, False)
+            self._set(context, name, array, True)
+        self._set(context, "encoder_lengths", rows.encoder_lengths, True)
+        self._set(context, "input_ids", rows.current, True)
+        self._set(context, "write_indices", rows.positions, True)
+        self._set(context, "logits", logits, False)
 
-    def _steps(self, rows: _Rows, logits: cp.ndarray, prompt_length: int) -> None:
+    def _steps(
+        self,
+        context: trt.IExecutionContext,
+        rows: _Rows,
+        logits: cp.ndarray,
+        prompt_length: int,
+    ) -> None:
         batch = rows.positions.shape[0]
         for _ in range(STEPS_PER_GRAPH):
-            if not self.decoder.execute_async_v3(self.stream.ptr):
+            if not context.execute_async_v3(self.stream.ptr):
                 raise ASRInferenceError("TensorRT decoder step failed.")
             self.advance(
                 (batch,),
@@ -336,7 +347,7 @@ class AEDGreedyDecoder:
             )
             compacted_cross.append(scratch)
         logits = logits[:remaining]
-        self._bind(rows, compacted_cache, compacted_cross, logits)
+        self._bind(self.compact_decoder, rows, compacted_cache, compacted_cross, logits)
         return rows, compacted_cache, compacted_cross, logits
 
     def _collect_finished(
@@ -379,6 +390,7 @@ class AEDGreedyDecoder:
         with self.device, self.stream:
             if self.state is None:
                 self.state = self._allocate()
+                self._bind(self.decoder, *self.state)
             rows, cache, cross, logits = self.state
             batch = logits.shape[0]
             rows.finished.fill(1)
@@ -386,8 +398,9 @@ class AEDGreedyDecoder:
             owners, frames_host = np.full(batch, -1), np.zeros(batch, dtype=np.int64)
             staged, staged_lengths, next_row, base = None, None, 0, 0
             exhausted, compacted = False, False
+            context = self.decoder
+            warm = self.warm
             graph = self.graphs.get(prompt_length) if self.use_graphs else None
-            self._bind(rows, cache, cross, logits)
             while True:
                 free = np.flatnonzero(owners < 0)
                 while len(free) and not exhausted:
@@ -433,17 +446,21 @@ class AEDGreedyDecoder:
                     )
                     owners, frames_host = owners[keep], frames_host[keep]
                     batch = remaining
-                    graph, compacted = None, True
+                    context = self.compact_decoder
+                    graph, compacted, warm = None, True, False
                 if graph is not None:
                     graph.launch(self.stream)
-                elif not self.use_graphs or not self.warm:
-                    # The first steps run uncaptured (TensorRT setup).
-                    self._steps(rows, logits, prompt_length)
-                    self.warm = True
+                elif not self.use_graphs or not warm:
+                    # The first steps after a shape change run uncaptured
+                    # (TensorRT setup).
+                    self._steps(context, rows, logits, prompt_length)
+                    warm = True
+                    if not compacted:
+                        self.warm = True
                 else:
                     # Replays reuse the bound buffers: one capture per binding.
                     self.stream.begin_capture()
-                    self._steps(rows, logits, prompt_length)
+                    self._steps(context, rows, logits, prompt_length)
                     graph = self.stream.end_capture()
                     graph.launch(self.stream)
                     if not compacted:
