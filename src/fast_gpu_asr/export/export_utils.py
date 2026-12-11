@@ -962,6 +962,7 @@ def build_tensorrt_engine(
     engine_path: Path,
     profiles: dict[str, tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]],
     optimization_level: int,
+    strongly_typed: bool = False,
 ) -> None:
     """Build and serialize a TensorRT engine from an ONNX graph.
 
@@ -971,8 +972,9 @@ def build_tensorrt_engine(
     TensorRT release, and the requested optimization level. The workspace pool
     retains TensorRT's default limit of total device memory; it is not a budget
     based on currently free memory. FP16 and BF16 builder flags are enabled when
-    available. Native custom plugins referenced by the ONNX graph are loaded
-    before parsing.
+    available, unless the network is strongly typed, in which case the ONNX
+    tensor types fix every precision. Native custom plugins referenced by the
+    ONNX graph are loaded before parsing.
 
     Parameters
     ----------
@@ -985,6 +987,8 @@ def build_tensorrt_engine(
         shapes. Pass an empty dictionary for a fully static graph.
     optimization_level : int
         TensorRT builder optimization level from 0 through 5.
+    strongly_typed : bool
+        Build a strongly typed network.
 
     Raises
     ------
@@ -1011,9 +1015,10 @@ def build_tensorrt_engine(
     load_tensorrt_plugins()
 
     builder = trt.Builder(trt_logger)
-    network = builder.create_network(
-        1 << int(trt.NetworkDefinitionCreationFlag.PREFER_AOT_PYTHON_PLUGINS)
-    )
+    flags = 1 << int(trt.NetworkDefinitionCreationFlag.PREFER_AOT_PYTHON_PLUGINS)
+    if strongly_typed:
+        flags |= 1 << int(trt.NetworkDefinitionCreationFlag.STRONGLY_TYPED)
+    network = builder.create_network(flags)
     parser = trt.OnnxParser(network, trt_logger)
     if not parser.parse_from_file(str(onnx_path)):
         errors = "\n".join(
@@ -1030,9 +1035,9 @@ def build_tensorrt_engine(
         raise RuntimeError(f"TensorRT rejected tactic source mask {tactic_sources}.")
     builder_config.set_flag(trt.BuilderFlag.TF32)
     builder_config.set_flag(trt.BuilderFlag.SPARSE_WEIGHTS)
-    if hasattr(trt.BuilderFlag, "FP16"):
+    if hasattr(trt.BuilderFlag, "FP16") and not strongly_typed:
         builder_config.set_flag(trt.BuilderFlag.FP16)
-    if hasattr(trt.BuilderFlag, "BF16"):
+    if hasattr(trt.BuilderFlag, "BF16") and not strongly_typed:
         builder_config.set_flag(trt.BuilderFlag.BF16)
     builder_config.set_preview_feature(trt.PreviewFeature.ALIASED_PLUGIN_IO_10_03, True)
     builder_config.builder_optimization_level = optimization_level

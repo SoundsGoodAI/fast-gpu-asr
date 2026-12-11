@@ -65,7 +65,7 @@ We reproduced the [Open ASR Leaderboard](https://github.com/huggingface/open_asr
 [NVIDIA driver 580 or newer](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html).
 Driver 580 is the CUDA 13 family minimum; PTX JIT or newer CUDA features may
 require a newer driver. The package uses CUDA 13 and TensorRT.
-The wheel includes all nine TensorRT plugin libraries; no local compilation or
+The wheel includes all ten TensorRT plugin libraries; no local compilation or
 TensorRT development headers are needed.
 
 ```bash
@@ -77,7 +77,7 @@ Use a fresh environment and install CPU-only PyTorch first. TensorRT and CuPy
 provide GPU inference; PyTorch does not need CUDA support. Package metadata cannot
 select PyTorch's CPU index for pip automatically.
 
-**Supported families: Parakeet TDT/CTC and Zipformer Transducer/CTC.**
+**Supported families: Cohere Transcribe (greedy), Parakeet TDT/CTC, and Zipformer Transducer/CTC.**
 You can export compatible checkpoints and fine-tuned models, not just the models
 shown below. Checkpoints must match the exporters' supported architectures and
 checkpoint/configuration formats.
@@ -171,6 +171,113 @@ fast-gpu-asr-export-parakeet \
 CTC uses one encoder engine with an integrated CTC head and GPU greedy decoding.
 These checkpoints are separate from the TDT models used in the benchmarks above.
 
+### Cohere Transcribe
+
+> **Note:** Cohere Transcribe support (including `decode_attention_plugin.so`)
+> is not yet in PyPI `v0.2.0`. Install and build plugins from source first
+> (see [Build From Source](#build-from-source):
+> `uv sync --frozen --extra dev && uv run --frozen python -m fast_gpu_asr.tensorrt_plugins.build`).
+
+Cohere Transcribe checkpoints in the Transformers `cohere_asr_v2` format (a
+directory with `config.json`, `model.safetensors`, `tokenizer.json`, and the
+processor configs) export to an encoder engine, a cross-attention key/value
+engine, and a single-token decoder step engine with a KV cache:
+
+```bash
+fast-gpu-asr-export-cohere \
+  --model-dir checkpoints/cohere-transcribe --output-dir exported/cohere \
+  --batch-size 256 --precision bf16
+```
+
+Alternatively pass `--model-id org/repo --revision COMMIT` instead of
+`--model-dir` to download a Hugging Face Hub snapshot. The exporter resolves
+and records the exact revision in `model_config.yaml`; set `HF_TOKEN` if
+authentication is required. Both nested v3 and legacy flat configs use the same
+exporter. Word-timestamp and word-boundary auxiliary heads are not exported for
+this transcription-only runtime.
+
+On GPUs with FP8 tensor cores (Ada, Hopper, Blackwell), add `--fp8` to run the
+Conformer linear layers in FP8. The activation scales ship with the checkpoint
+as `fp8_scales.safetensors`, so no calibration data is needed; the exporter
+fails if the model directory lacks that file. FP8 can change WER slightly;
+compare it with the BF16 bundle on your data.
+
+Decoding is greedy, as in Transformers `generate`. Use `CohereASR` instead of
+`ASR`; it returns one transcript per clip and splits audio longer than the
+processor's `max_audio_clip_s` at low-energy points, like the Transformers
+processor:
+
+```python
+from fast_gpu_asr import CohereASR
+
+asr = CohereASR("exported/cohere")
+texts = asr(audios, language="auto", transcript_mode="verbatim")  # Detect language.
+texts = asr(audios, language="de", transcript_mode="clean")  # Explicit language.
+```
+
+Decoding is continuous: rows that finish are refilled with subsequent clips
+in the same call. `--tail-batch-size 64` adds a smaller encoder engine for a
+partial batch; `--decoder-batch-size` controls the decoder's capacity.
+
+#### Cohere Transcribe 2.0 checkpoints
+
+Export the public [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
+and [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+checkpoints directly from Hugging Face Hub (optionally pass `--revision <commit>`
+to pin a specific revision). Engine export is GPU- and TensorRT-specific and
+replaces the output directory.
+
+```bash
+fast-gpu-asr-export-cohere \
+  --model-id CohereLabs/cohere-transcribe-2.0-nano \
+  --output-dir exported/cohere-transcribe-2.0-nano --batch-size 256 \
+  --tail-batch-size 64 --decoder-batch-size 1024 --precision bf16 \
+  --optimization-level 3 --fp8
+
+fast-gpu-asr-export-cohere \
+  --model-id CohereLabs/cohere-transcribe-2.0 \
+  --output-dir exported/cohere-transcribe-2.0 --batch-size 256 \
+  --tail-batch-size 64 --decoder-batch-size 1024 --precision bf16 \
+  --optimization-level 3 --fp8
+```
+
+For example, call `CohereASR("exported/cohere-transcribe-2.0-nano")(audios,
+language="auto", transcript_mode="verbatim")` with a list of 16 kHz mono
+float32 arrays. `"auto"` asks the model to detect the language; use a code
+such as `"en"` to supply it explicitly. Language detection can affect accuracy,
+including on Dutch. The Hub revision is recorded in the bundle. TensorRT
+engine tactics can affect results; use the same inputs, runtime and engine
+build when comparing outputs.
+
+#### Calibrating FP8 scales
+
+Model maintainers create `fp8_scales.safetensors` once per checkpoint:
+
+```bash
+fast-gpu-asr-calibrate-cohere \
+  --model-dir checkpoints/cohere-transcribe --calibration-dir calibration-wavs
+```
+
+The calibration directory holds `*.wav` files, one utterance each, as 16 kHz
+mono 16-bit PCM; clips are truncated to the processor's `max_audio_clip_s`
+and other files are ignored. The encoder runs in FP32 on CPU, so the scales do
+not depend on the export precision. Cohere's shipped scales were calibrated on
+multilingual training audio, not on validation data resembling the evaluation
+sets.
+
+`--keep-layers` leaves linear layers in the model precision. Each name selects
+the layers whose qualified name within the Conformer layers equals it or ends
+with `.NAME`. The file records the kept layers, and `--fp8` exports them
+unquantized. Cohere's shipped scales keep every `pointwise_conv2` in the model
+precision (BF16 or FP16), because it is the layer type with the largest FP8
+error:
+
+```bash
+fast-gpu-asr-calibrate-cohere \
+  --model-dir checkpoints/cohere-transcribe --calibration-dir calibration-wavs \
+  --keep-layers pointwise_conv2
+```
+
 ### Transcribe
 
 Use any exported bundle with the same API. This example reads two mono PCM16
@@ -226,6 +333,7 @@ synchronize across streams, and copy outputs you need to keep after the next cal
 | Zipformer CTC | [CR-CTC Transducer XL 290M](https://huggingface.co/soundsgoodai/Zipformer-cr-ctc-transducer-XL-290M) | CTC greedy |
 | Parakeet TDT | [V3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), [V2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) | Modified beam search / beam one |
 | Parakeet CTC | [0.6B](https://huggingface.co/nvidia/parakeet-ctc-0.6b), [1.1B](https://huggingface.co/nvidia/parakeet-ctc-1.1b) | CTC greedy |
+| Cohere Transcribe | Transformers `cohere_asr_v2` checkpoints | Attention encoder-decoder, greedy |
 
 **FP32, FP16, and BF16** are supported. BF16 requires Ampere or newer.
 Published measurements cover A100, H200, and B300 with Zipformer
@@ -247,11 +355,13 @@ directly, without a round trip through CPU memory.
 - **GPU-native audio frontend.** Batched cuFFT transforms, cuBLAS mel projection,
   and custom framing, windowing, and normalization kernels keep feature extraction
   inside the encoder. There is no CPU feature-extraction stage or feature upload.
-- **Fused, layout-aware kernels.** Nine native TensorRT plugin libraries across
+- **Fused, layout-aware kernels.** Ten native TensorRT plugin libraries across
   both model families combine operations such as relative-position alignment, masking,
   and softmax, or depthwise convolution and activation. Attention reads projection
   layouts directly where possible, avoiding explicit transpose buffers; dedicated
-  Zipformer kernels handle resampling and output assembly.
+  Zipformer kernels handle resampling and output assembly. Cohere decoder steps
+  use single-query attention kernels that read only valid cache positions and
+  write the new key/value step in place.
 - **Optimizations at export time.** Parakeet combines query, key, and value into
   one projection, folds evaluation-mode BatchNorm into convolution weights and
   biases, and absorbs constant feed-forward scaling into its output projections.

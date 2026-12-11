@@ -9,6 +9,7 @@ import fast_gpu_asr
 
 EXPECTED_IMPORTS = {
     "ASR": ".asr",
+    "CohereASR": ".cohere_asr",
     "Encoder": ".encoder.encoder",
     "CTCGreedyDecoder": ".decoder.ctc_decoder",
     "ZipformerModifiedBeamSearchDecoder": ".decoder.zipformer_rnnt_decoder",

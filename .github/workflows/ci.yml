@@ -309,7 +309,7 @@ jobs:
         run: |
           rm -f src/fast_gpu_asr/tensorrt_plugins/*.so
           uv run --frozen python -m fast_gpu_asr.tensorrt_plugins.build
-          test "$(find src/fast_gpu_asr/tensorrt_plugins -maxdepth 1 -name '*.so' | wc -l)" -eq 9
+          test "$(find src/fast_gpu_asr/tensorrt_plugins -maxdepth 1 -name '*.so' | wc -l)" -eq 10
       - name: Inspect plugin linkage
         shell: bash
         run: |
@@ -342,10 +342,18 @@ jobs:
               int(suite.attrib.get("skipped", 0))
               for suite in root.iter("testsuite")
           )
+          sm80_skip = "A working SM80 or newer CUDA device is required."
+          bundle_skip = (
+              "tests.runtime.test_cohere_continuous_batching",
+              "test_refilled_rows_keep_their_transcripts",
+              "set FAST_GPU_ASR_COHERE_BUNDLE and FAST_GPU_ASR_COHERE_AUDIO",
+          )
           expected_skips = sum(
-              capability < 80
-              and case.get("message") == "A working SM80 or newer CUDA device is required."
-              for case in root.iter("skipped")
+              (capability < 80 and skip.get("message") == sm80_skip)
+              or (case.get("classname"), case.get("name"), skip.get("message"))
+              == bundle_skip
+              for case in root.iter("testcase")
+              for skip in case.findall("skipped")
           )
           if skipped != expected_skips:
               raise RuntimeError(f"GPU tests: {skipped} skipped, {expected_skips} expected.")
@@ -387,6 +395,7 @@ jobs:
               metadata = archive.read(wheel_metadata).decode()
 
           expected_libraries = {
+              "decode_attention_plugin.so",
               "parakeet_convolution_plugin.so",
               "parakeet_feature_plugin.so",
               "parakeet_relative_attention_plugin.so",
@@ -433,6 +442,8 @@ jobs:
               ),
           }
           expected_creators = {
+              "decode_attention",
+              "decode_self_attention",
               "parakeet_conformer_convolution",
               "parakeet_feature_extractor",
               "parakeet_relative_attention",

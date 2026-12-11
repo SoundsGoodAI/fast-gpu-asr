@@ -35,12 +35,15 @@ dependencies = [
     "cuda-pathfinder>=1.8.3,<2.0.0 ; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "cuda-toolkit[cccl,cublas,cudart,cufft,nvcc]>=13.4.2,<14.0.0 ; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "cupy-cuda13x>=14.2.0,<15.0.0 ; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "huggingface-hub>=0.30.0,<3.0.0",
     "numpy>=2.5.3,<3.0.0",
     "omegaconf>=2.3.1,<3.0.0",
     "onnx>=1.23.1,<2.0.0",
     "onnxscript>=0.7.2,<1.0.0",
+    "safetensors>=0.6.2,<1.0.0",
     "sentencepiece>=0.2.2,<1.0.0",
     "tensorrt-cu13>=11.3.0.99,<12.0.0 ; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "tokenizers>=0.22.1,<1.0.0",
     "torch>=2.14.1,<3.0.0",
 ]
 
@@ -64,6 +67,8 @@ dev = [
 ]
 
 [project.scripts]
+fast-gpu-asr-calibrate-cohere = "fast_gpu_asr.export.calibrate_cohere:main"
+fast-gpu-asr-export-cohere = "fast_gpu_asr.export.export_cohere:main"
 fast-gpu-asr-export-parakeet = "fast_gpu_asr.export.export_parakeet:main"
 fast-gpu-asr-export-zipformer = "fast_gpu_asr.export.export_zipformer:main"
 
