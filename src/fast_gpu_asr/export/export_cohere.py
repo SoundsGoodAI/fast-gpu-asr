@@ -17,6 +17,7 @@ import shutil
 from pathlib import Path
 
 import torch
+from cupy.cuda import Device
 from huggingface_hub import HfApi, snapshot_download
 from omegaconf import DictConfig, OmegaConf
 from safetensors import safe_open
@@ -143,8 +144,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--fp8",
         action="store_true",
-        help=f"Run the Conformer linear layers in FP8 with the activation scales "
-        f"shipped as {COHERE_FP8_SCALES_FILE} in the model directory.",
+        help="Run the Conformer linear layers in FP8 (SM89 or newer) using "
+        f"the activation scales in {COHERE_FP8_SCALES_FILE}.",
     )
     parser.add_argument("--min-audio-seconds", type=float, default=0.1)
     parser.add_argument("--opt-audio-seconds", type=float, default=10.0)
@@ -704,8 +705,17 @@ def export_cohere(args: argparse.Namespace) -> None:
     Raises
     ------
     ValueError
-        The model, feature extractor or prompt template is unsupported.
+        The model, feature extractor or prompt template is unsupported, or
+        FP8 was requested on a GPU below SM89.
     """
+
+    if args.fp8:
+        capability = int(Device().compute_capability)
+        if capability < 89:
+            raise ValueError(
+                f"--fp8 requires SM89 or newer, but the current GPU is SM{capability}. "
+                "Omit --fp8 to export without quantization."
+            )
 
     source = resolve_model_source(args)
     config = load_cohere_config(args.model_dir)
