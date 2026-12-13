@@ -70,6 +70,17 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+Hugging Face Transformers (Cohere ASR)
+--------------------------------------
+https://github.com/huggingface/transformers
+Licensed under the Apache License, Version 2.0; see LICENSE.
+
+The modules under src/fast_gpu_asr/export/model/cohere, the Cohere ASR prompt
+handling in src/fast_gpu_asr/export/export_cohere.py, and the long-audio
+splitting in src/fast_gpu_asr/cohere_asr.py re-implement the Cohere ASR
+(cohere_asr_v2) model, processor, and feature extractor of Transformers:
+Copyright 2026 Cohere and the HuggingFace Inc. team.
+
 External assets
 ---------------
 Model checkpoints, tokenizers, and datasets are not included in this package.

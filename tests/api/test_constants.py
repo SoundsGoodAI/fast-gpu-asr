@@ -14,6 +14,8 @@ import torch
 from fast_gpu_asr.constants import (
     AUDIO_SAMPLES_PER_WORKER,
     CUDA_DEFAULT_SHARED_MEMORY_BYTES,
+    DECODE_ATTENTION_PLUGIN_NAME,
+    DECODE_SELF_ATTENTION_PLUGIN_NAME,
     DECODER_TYPES,
     FLOAT32_MAX,
     INT32_MAX,
@@ -78,6 +80,10 @@ PLUGIN_NAMES_BY_SOURCE = {
     "parakeet_feature_plugin.cu": (PARAKEET_FEATURE_PLUGIN_NAME,),
     "parakeet_relative_attention_plugin.cu": (PARAKEET_RELATIVE_ATTENTION_PLUGIN_NAME,),
     "parakeet_convolution_plugin.cu": (PARAKEET_CONFORMER_CONVOLUTION_PLUGIN_NAME,),
+    "decode_attention_plugin.cu": (
+        DECODE_ATTENTION_PLUGIN_NAME,
+        DECODE_SELF_ATTENTION_PLUGIN_NAME,
+    ),
 }
 
 
@@ -115,7 +121,7 @@ def test_serialized_model_contract_constants_are_stable() -> None:
 
 
 def test_shared_scalar_constants_are_stable() -> None:
-    assert isinstance(ONNX_OPSET_VERSION, int) and ONNX_OPSET_VERSION == 20
+    assert isinstance(ONNX_OPSET_VERSION, int) and ONNX_OPSET_VERSION == 24
     assert TENSORRT_PLUGIN_NAMESPACE == "fast_gpu_asr"
     assert isinstance(INT32_MAX, int) and INT32_MAX == 2_147_483_647
     assert isinstance(FLOAT32_MAX, float)
@@ -161,6 +167,8 @@ def test_plugin_identifiers_are_stable() -> None:
         "parakeet_feature_extractor",
         "parakeet_relative_attention",
         "parakeet_conformer_convolution",
+        "decode_attention",
+        "decode_self_attention",
     )
 
 
@@ -229,6 +237,7 @@ def test_plugin_dependencies() -> None:
         "parakeet_feature_plugin.cu": ("cublas", "cufft", "cudart"),
         "parakeet_relative_attention_plugin.cu": ("cublas", "cudart"),
         "parakeet_convolution_plugin.cu": ("cudart",),
+        "decode_attention_plugin.cu": ("cudart",),
     }
 
 

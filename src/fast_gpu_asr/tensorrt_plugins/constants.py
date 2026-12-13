@@ -38,6 +38,7 @@ PLUGIN_BUILDS = (
     ("parakeet_feature_plugin.cu", ("cublas", "cufft", "cudart")),
     ("parakeet_relative_attention_plugin.cu", ("cublas", "cudart")),
     ("parakeet_convolution_plugin.cu", ("cudart",)),
+    ("decode_attention_plugin.cu", ("cudart",)),
 )
 CUDA_BUILD_LIBRARIES = ("cudart", "cublas", "cufft")
 CUDA_RUNTIME_LIBRARIES = ("cudart", "cublasLt", "cublas", "cufft")
@@ -64,4 +65,5 @@ PLUGIN_INITIALIZERS = (
         "initFastGpuAsrParakeetRelativeAttentionPlugin",
     ),
     ("parakeet_convolution_plugin.so", "initFastGpuAsrParakeetConvolutionPlugin"),
+    ("decode_attention_plugin.so", "initFastGpuAsrDecodeAttentionPlugin"),
 )

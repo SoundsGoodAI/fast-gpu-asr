@@ -1027,6 +1027,23 @@ def test_gpu_ci_runs_complete_suite_and_cleans_runner() -> None:
             '<skipped message="missing nvcc"/></testcase></testsuite></testsuites>',
             "2 skipped, 1 expected",
         ),
+        (
+            "90",
+            '<testsuite skipped="1"><testcase classname="'
+            'tests.runtime.test_cohere_continuous_batching" '
+            'name="test_refilled_rows_keep_their_transcripts"><skipped message="'
+            'set FAST_GPU_ASR_COHERE_BUNDLE and FAST_GPU_ASR_COHERE_AUDIO"/>'
+            "</testcase></testsuite>",
+            None,
+        ),
+        (
+            "90",
+            '<testsuite skipped="1"><testcase classname="unrelated" '
+            'name="test_refilled_rows_keep_their_transcripts"><skipped message="'
+            'set FAST_GPU_ASR_COHERE_BUNDLE and FAST_GPU_ASR_COHERE_AUDIO"/>'
+            "</testcase></testsuite>",
+            "1 skipped",
+        ),
         ("74", '<testsuite skipped="0"/>', "requires SM75"),
         ("90", None, "FileNotFoundError"),
     ),
