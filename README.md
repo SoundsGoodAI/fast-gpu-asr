@@ -173,10 +173,7 @@ These checkpoints are separate from the TDT models used in the benchmarks above.
 
 ### Cohere Transcribe
 
-> **Note:** Cohere Transcribe support (including `decode_attention_plugin.so`)
-> is not yet in PyPI `v0.2.0`. Install and build plugins from source first
-> (see [Build From Source](#build-from-source):
-> `uv sync --frozen --extra dev && uv run --frozen python -m fast_gpu_asr.tensorrt_plugins.build`).
+Cohere Transcribe support requires `fast-gpu-asr>=0.3.0`.
 
 Cohere Transcribe checkpoints in the Transformers `cohere_asr_v2` format (a
 directory with `config.json`, `model.safetensors`, `tokenizer.json`, and the

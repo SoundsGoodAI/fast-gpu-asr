@@ -9,6 +9,7 @@ import wave
 from argparse import Namespace
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import onnx
@@ -447,6 +448,12 @@ def test_calibrate_writes_scales_of_every_encoder_linear(tmp_path: Path) -> None
         assert file.metadata() == metadata
 
 
+def mock_device(monkeypatch: pytest.MonkeyPatch, capability: str) -> None:
+    """Run export checks against a simulated CUDA device without requiring a GPU."""
+    device = SimpleNamespace(compute_capability=capability)
+    monkeypatch.setattr(cohere_exporter, "Device", lambda: device)
+
+
 @pytest.mark.parametrize(
     ("keep_layers", "kept"),
     [
@@ -464,6 +471,7 @@ def test_export_fp8_keeps_the_scales_files_kept_layers(
     keep_layers: list[str],
     kept: set[str],
 ) -> None:
+    mock_device(monkeypatch, "89")
     monkeypatch.setattr(cohere_exporter, "build_tensorrt_engine", lambda *a, **k: None)
     model_dir = write_model_dir(tmp_path / "model")
     calibrate_cohere(
@@ -501,6 +509,7 @@ def test_export_fp8_keeps_the_scales_files_kept_layers(
 def test_export_fp8_reads_v1_scales(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    mock_device(monkeypatch, "120")
     monkeypatch.setattr(cohere_exporter, "build_tensorrt_engine", lambda *a, **k: None)
     model_dir = write_model_dir(tmp_path / "model")
     calibrate_cohere(
@@ -537,9 +546,26 @@ def test_calibrate_rejects_keep_layers_that_match_nothing(tmp_path: Path) -> Non
     assert not (model_dir / COHERE_FP8_SCALES_FILE).exists()
 
 
+@pytest.mark.parametrize("capability", ("75", "80", "88"))
+def test_export_fp8_rejects_older_gpus_before_loading_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capability: str
+) -> None:
+    mock_device(monkeypatch, capability)
+    output_dir = tmp_path / "bundle"
+    output_dir.mkdir()
+    existing = output_dir / MODEL_CONFIG_FILE
+    existing.write_text("original")
+    args = export_args(tmp_path / "missing", output_dir, fp8=True)
+
+    with pytest.raises(ValueError, match=rf"--fp8 requires SM89 .*SM{capability}"):
+        export_cohere(args)
+    assert existing.read_text() == "original"
+
+
 def test_export_fp8_requires_valid_shipped_scales(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    mock_device(monkeypatch, "90")
     monkeypatch.setattr(cohere_exporter, "build_tensorrt_engine", lambda *a, **k: None)
     model_dir = write_model_dir(tmp_path / "model")
     args = export_args(model_dir, tmp_path / "bundle", fp8=True)
