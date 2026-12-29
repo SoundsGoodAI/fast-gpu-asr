@@ -23,6 +23,8 @@ from traceback import format_exc
 
 import cupy as cp
 
+from fast_gpu_asr.tensorrt_plugins.constants import PLUGIN_SUFFIX
+
 from .collect import check_gpu, nvidia_query
 from .common import (
     BATCHES,
@@ -32,6 +34,7 @@ from .common import (
     PRECISIONS,
     PROTOCOL,
     ROOT,
+    cpu_metadata,
     file_hash,
     load_campaign,
     write_json,
@@ -189,9 +192,8 @@ def main() -> None:
         "cuda_driver": cp.cuda.runtime.driverGetVersion(),
         "python": python_version(),
         "packages": {p: importlib.metadata.version(p) for p in packages},
-        "cpu_affinity": sorted(os.sched_getaffinity(0)),
+        **cpu_metadata(),
         "cpu_quota": quota.read_text().strip() if quota.exists() else None,
-        "lscpu": subprocess.check_output(["lscpu", "--json"], text=True),
         "thread_environment": {
             key: os.environ.get(key)
             for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
@@ -295,14 +297,14 @@ def main() -> None:
                     write_json(
                         directory / "bundle-hashes.json",
                         {
-                            str(p.relative_to(directory / "bundle")): file_hash(p)
+                            p.relative_to(directory / "bundle").as_posix(): file_hash(p)
                             for p in sorted((directory / "bundle").rglob("*"))
                             if p.is_file()
                         },
                     )
                     tensorrt_plugins = sorted(
                         (ROOT / "src" / "fast_gpu_asr" / "tensorrt_plugins").glob(
-                            "*.so"
+                            f"*{PLUGIN_SUFFIX}"
                         )
                     )
                     write_json(

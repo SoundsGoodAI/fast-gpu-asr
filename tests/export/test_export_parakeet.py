@@ -429,7 +429,7 @@ def test_fp16_reparameterization_matches_explicit_input_scaling(
 
 @pytest.mark.parametrize("use_symlink", (False, True), ids=("direct", "symlink"))
 def test_export_parakeet_rejects_destination_containing_source(
-    tmp_path: Path, use_symlink: bool
+    make_symlink, tmp_path: Path, use_symlink: bool
 ) -> None:
     output_dir = tmp_path / "bundle"
     output_dir.mkdir()
@@ -438,7 +438,7 @@ def test_export_parakeet_rejects_destination_containing_source(
     model_path = contained_model_path
     if use_symlink:
         model_path = tmp_path / "model-link.nemo"
-        model_path.symlink_to(contained_model_path)
+        make_symlink(model_path, contained_model_path)
     args = make_export_args()
     args.model_path = model_path
     args.output_dir = output_dir

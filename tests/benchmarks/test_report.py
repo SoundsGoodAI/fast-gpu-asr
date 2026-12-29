@@ -442,6 +442,7 @@ def test_main_links_svgs_and_preserves_readme(
         before + f"{start}{newline}old figures{newline}{end}".encode() + after
     )
     readme.chmod(0o640)
+    original_mode = readme.stat().st_mode
     output = tmp_path / output_name
 
     run_report(campaign, [], output, readme)
@@ -452,7 +453,7 @@ def test_main_links_svgs_and_preserves_readme(
     if newline == "\r\n":
         assert b"\n" not in updated.replace(b"\r\n", b"")
     updated = updated.decode()
-    assert readme.stat().st_mode & 0o777 == 0o640
+    assert readme.stat().st_mode == original_mode
     export_images.assert_called_once()
     for path in export_images.call_args.kwargs["file"]:
         assert f"({prefix}/{path.name})" in updated
@@ -995,7 +996,13 @@ def test_main_rejects_malformed_cpu_metadata_without_losing_valid_runs(
 
 @pytest.mark.parametrize("speed", (1, 2))
 def test_main_deduplicates_aliases_and_highlights_speed_not_accuracy(
-    tmp_path: Path, export_images: Mock, run_report, campaign, run_dir: Path, speed: int
+    make_symlink,
+    tmp_path: Path,
+    export_images: Mock,
+    run_report,
+    campaign,
+    run_dir: Path,
+    speed: int,
 ) -> None:
     fp32 = tmp_path / "runs/fp32"
     result = write_run(campaign, fp32, precision="fp32", speed=speed)
@@ -1005,7 +1012,7 @@ def test_main_deduplicates_aliases_and_highlights_speed_not_accuracy(
         write_json(fp32 / f"pass-{i}/scores.json", saved)
     write_json(fp32 / "result.json", result)
     alias = tmp_path / "alias"
-    alias.symlink_to(run_dir, target_is_directory=True)
+    make_symlink(alias, run_dir, target_is_directory=True)
     readme = tmp_path / "README.md"
     readme.write_text(f"Before\n{report.START}\nold\n{report.END}\nAfter\n")
     output = tmp_path / "public"
@@ -1165,6 +1172,7 @@ def test_main_rejects_output_overlapping_evidence(
 
 
 def test_main_discovers_unstarted_and_interrupted_runs_without_duplicates(
+    make_symlink,
     tmp_path: Path,
     run_dir: Path,
     campaign: dict[str, JSONValue],
@@ -1177,7 +1185,7 @@ def test_main_discovers_unstarted_and_interrupted_runs_without_duplicates(
     interrupted.mkdir()
     write_json(interrupted / "run.json", {})
     alias = tmp_path / "alias"
-    alias.symlink_to(root, target_is_directory=True)
+    make_symlink(alias, root, target_is_directory=True)
     path = tmp_path / "campaign.json"
     write_json(path, campaign)
     output = tmp_path / "public"
@@ -1256,6 +1264,7 @@ def test_main_rejects_invalid_matrix_entries(
 
 @pytest.mark.parametrize("kind", ("missing", "empty", "file", "escaping-symlink"))
 def test_main_rejects_bad_roots_and_escaping_symlinks(
+    make_symlink,
     tmp_path: Path,
     campaign: dict[str, JSONValue],
     monkeypatch: pytest.MonkeyPatch,
@@ -1267,7 +1276,7 @@ def test_main_rejects_bad_roots_and_escaping_symlinks(
     elif kind != "missing":
         root.mkdir()
     if kind == "escaping-symlink":
-        (root / "outside").symlink_to(tmp_path, target_is_directory=True)
+        make_symlink((root / "outside"), tmp_path, target_is_directory=True)
         write_json(root / "matrix.json", ["outside"])
     path = tmp_path / "campaign.json"
     write_json(path, campaign)

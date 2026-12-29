@@ -17,6 +17,7 @@ import pytest
 
 from benchmarks import run
 from benchmarks.common import BATCHES, GPUS, MODELS, PRECISIONS, file_hash, write_json
+from fast_gpu_asr.tensorrt_plugins.constants import PLUGIN_SUFFIX
 
 GPU = "GPU-12345678-1234-1234-1234-123456789abc"
 
@@ -115,7 +116,7 @@ def matrix_run(
     monkeypatch.setattr(
         run.importlib.metadata, "version", lambda name: f"{name}-version"
     )
-    monkeypatch.setattr(run.os, "sched_getaffinity", lambda pid: {4, 2})
+    monkeypatch.setattr(run.os, "sched_getaffinity", lambda pid: {4, 2}, raising=False)
     quota = tmp_path / "cpu.max"
     monkeypatch.setattr(
         run,
@@ -126,7 +127,7 @@ def matrix_run(
     root = tmp_path / "source"
     plugins = root / "src/fast_gpu_asr/tensorrt_plugins"
     plugins.mkdir(parents=True)
-    (plugins / "feature.so").write_bytes(b"plugin")
+    (plugins / f"feature{PLUGIN_SUFFIX}").write_bytes(b"plugin")
     monkeypatch.setattr(run, "ROOT", root)
 
     def execute(
@@ -274,7 +275,7 @@ def test_matrix_runs_all_stages_in_order(
             "metadata/model_config.yaml": sha256(b"config").hexdigest(),
         }
         assert json.loads((directory / "plugin-hashes.json").read_text()) == {
-            "feature.so": sha256(b"plugin").hexdigest(),
+            f"feature{PLUGIN_SUFFIX}": sha256(b"plugin").hexdigest(),
         }
         assert (directory / "bundle").exists() is not discard
     assert run.load_campaign.call_args_list == [

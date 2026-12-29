@@ -4,6 +4,7 @@
 """Tests for shared ONNX cleanup and TensorRT export utilities."""
 
 import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -316,7 +317,7 @@ def test_remove_onnx_artifacts_rejects_absolute_location(
 
 @pytest.mark.parametrize("symlink_kind", ("parent", "file"))
 def test_remove_onnx_artifacts_rejects_symlink_escape(
-    tmp_path: Path, symlink_kind: str
+    make_symlink, tmp_path: Path, symlink_kind: str
 ) -> None:
     model_dir, outside_dir = tmp_path / "model", tmp_path / "outside"
     model_dir.mkdir()
@@ -324,10 +325,10 @@ def test_remove_onnx_artifacts_rejects_symlink_escape(
     outside_path = outside_dir / "weights.data"
     outside_path.write_bytes(b"keep")
     if symlink_kind == "parent":
-        (model_dir / "weights").symlink_to(outside_dir, target_is_directory=True)
+        make_symlink((model_dir / "weights"), outside_dir, target_is_directory=True)
         location = "weights/weights.data"
     else:
-        (model_dir / "weights.data").symlink_to(outside_path)
+        make_symlink((model_dir / "weights.data"), outside_path)
         location = "weights.data"
     onnx_path = model_dir / "model.onnx"
     write_onnx(onnx_path, (location,))
@@ -347,7 +348,9 @@ def test_remove_onnx_artifacts_removes_graph_when_external_cleanup_fails(
     onnx_path = tmp_path / "model.onnx"
     write_onnx(onnx_path, (external_directory.name,))
 
-    with pytest.raises(IsADirectoryError):
+    with pytest.raises(
+        PermissionError if sys.platform == "win32" else IsADirectoryError
+    ):
         remove_onnx_artifacts(onnx_path)
 
     assert external_directory.is_dir()

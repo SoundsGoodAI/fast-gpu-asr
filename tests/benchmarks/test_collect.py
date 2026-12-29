@@ -19,6 +19,7 @@ import pytest
 
 from benchmarks import collect
 from benchmarks.common import file_hash, write_json
+from fast_gpu_asr.tensorrt_plugins.constants import PLUGIN_SUFFIX
 
 GPU = "GPU-12345678-1234-1234-1234-123456789abc"
 
@@ -134,7 +135,7 @@ def collection_run(
     (bundle / "encoder.trt").write_bytes(b"test engine")
     plugins = tmp_path / "src/fast_gpu_asr/tensorrt_plugins"
     plugins.mkdir(parents=True)
-    (plugins / "feature.so").write_bytes(b"test plugin")
+    (plugins / f"feature{PLUGIN_SUFFIX}").write_bytes(b"test plugin")
     for name, root in (("bundle", bundle), ("plugin", plugins)):
         write_json(
             directory / f"{name}-hashes.json",
@@ -162,7 +163,7 @@ def collection_run(
         collect.importlib.metadata, "version", lambda name: f"{name}-version"
     )
     monkeypatch.setattr(collect, "python_version", lambda: "3.14.5")
-    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {4, 2})
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {4, 2}, raising=False)
     monkeypatch.setattr(subprocess, "check_output", Mock(return_value='{"cpus": []}'))
     quota = tmp_path / "cpu.max"
     quota.write_text("max 100000\n")
@@ -592,7 +593,7 @@ def test_artifact_verification_rejects_changes(
     elif change == "missing":
         path.unlink()
     elif change == "extra":
-        (root / "unexpected.so").write_bytes(b"extra")
+        (root / f"unexpected{PLUGIN_SUFFIX}").write_bytes(b"extra")
     else:
         write_json(run.directory / f"{name}-hashes.json", {})
     with pytest.raises(ValueError, match="differ from the export hashes"):
@@ -755,7 +756,7 @@ def test_final_integrity_failure_never_publishes_completion(
         if change == "metadata":
             write_json(run.directory / "run.json", {**run.spec, "beam": 1})
         elif change in ("artifact", "rehash"):
-            path = run.plugins / "feature.so"
+            path = run.plugins / f"feature{PLUGIN_SUFFIX}"
             path.write_bytes(b"replacement")
             if change == "rehash":
                 write_json(

@@ -11,6 +11,8 @@ scorer and its optional dependencies are imported only by ``upstream``.
 
 import importlib
 import json
+import os
+import platform
 import subprocess
 import sys
 import wave
@@ -110,6 +112,21 @@ def write_json(path: Path, value: JSONValue) -> None:
     temporary.replace(path)
 
 
+def cpu_metadata() -> dict[str, JSONValue]:
+    """Record host CPU information without requiring Linux tools on Windows."""
+
+    if not hasattr(os, "sched_getaffinity"):
+        return {
+            "platform": platform.system(),
+            "cpu": platform.processor(),
+            "logical_cpus": os.cpu_count(),
+        }
+    return {
+        "cpu_affinity": sorted(os.sched_getaffinity(0)),
+        "lscpu": subprocess.check_output(["lscpu", "--json"], text=True),
+    }
+
+
 def source_identity() -> dict[str, JSONValue]:
     """Fingerprint the current checkout, including uncommitted source changes.
 
@@ -139,7 +156,7 @@ def source_identity() -> dict[str, JSONValue]:
         "commit": subprocess.check_output(
             ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
         ).strip(),
-        "files": {str(p.relative_to(ROOT)): file_hash(p) for p in sorted(files)},
+        "files": {p.relative_to(ROOT).as_posix(): file_hash(p) for p in sorted(files)},
     }
 
 

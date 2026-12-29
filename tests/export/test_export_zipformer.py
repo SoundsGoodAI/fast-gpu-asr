@@ -268,7 +268,7 @@ def test_export_zipformer_rejects_missing_source_before_replacing_output(
 
 @pytest.mark.parametrize("source_location", ("same-directory", "nested", "symlink"))
 def test_export_zipformer_rejects_destination_containing_sources(
-    tmp_path: Path, source_location: str
+    make_symlink, tmp_path: Path, source_location: str
 ) -> None:
     args = make_export_args()
     args.output_dir = tmp_path / "bundle"
@@ -278,7 +278,7 @@ def test_export_zipformer_rejects_destination_containing_sources(
     args.model_path = write_zipformer_sources(source_dir)
     if source_location == "symlink":
         alias = tmp_path / "source-alias"
-        alias.symlink_to(source_dir, target_is_directory=True)
+        make_symlink(alias, source_dir, target_is_directory=True)
         args.model_path = alias / "model.pt"
 
     with pytest.raises(ValueError, match="contains required source file"):

@@ -279,6 +279,18 @@ def test_load_campaign_propagates_missing_file_and_invalid_json(tmp_path: Path) 
         common.load_campaign(path)
 
 
+def test_cpu_metadata_without_linux_affinity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(common.os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(common.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(common.platform, "processor", lambda: "Test CPU")
+    monkeypatch.setattr(common.os, "cpu_count", lambda: 8)
+    assert common.cpu_metadata() == {
+        "platform": "Windows",
+        "cpu": "Test CPU",
+        "logical_cpus": 8,
+    }
+
+
 def test_source_identity_hashes_only_relevant_files(
     checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

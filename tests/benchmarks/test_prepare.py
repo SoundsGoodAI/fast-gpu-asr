@@ -386,6 +386,7 @@ def test_freeze_requires_parent_columns(
     "problem", ("empty", "duplicate-id", "outside-root", "symlink")
 )
 def test_freeze_rejects_invalid_datasets(
+    make_symlink,
     campaign_run: SimpleNamespace,
     dataset_root: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -403,7 +404,7 @@ def test_freeze_rejects_invalid_datasets(
         outside = dataset_root.parent / "outside.wav"
         write_wav(outside)
         if problem == "symlink":
-            (directory / "link.wav").symlink_to(outside)
+            make_symlink((directory / "link.wav"), outside)
             rows[0]["wav_path"] = "link.wav"
         else:
             rows[0]["wav_path"] = "../../outside.wav"

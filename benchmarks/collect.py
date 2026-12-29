@@ -26,12 +26,14 @@ from uuid import UUID
 import cupy as cp
 
 import fast_gpu_asr
+from fast_gpu_asr.tensorrt_plugins.constants import PLUGIN_SUFFIX
 
 from .common import (
     PROTOCOL,
     ROOT,
     JSONValue,
     batches,
+    cpu_metadata,
     file_hash,
     load_campaign,
     pass_totals,
@@ -163,7 +165,7 @@ def check_artifacts(run_dir: Path) -> dict[str, dict[str, str]]:
     verified = {}
     for name, root, pattern in (
         ("bundle", run_dir / "bundle", "**/*"),
-        ("plugin", ROOT / "src/fast_gpu_asr/tensorrt_plugins", "*.so"),
+        ("plugin", ROOT / "src/fast_gpu_asr/tensorrt_plugins", f"*{PLUGIN_SUFFIX}"),
     ):
         expected = json.loads(
             (run_dir / f"{name}-hashes.json").read_text(encoding="utf-8")
@@ -252,9 +254,8 @@ def main() -> None:
         "cuda_driver": cp.cuda.runtime.driverGetVersion(),
         "python": python_version(),
         "packages": {p: importlib.metadata.version(p) for p in packages},
-        "cpu_affinity": sorted(os.sched_getaffinity(0)),
+        **cpu_metadata(),
         "cpu_quota": quota.read_text().strip() if quota.exists() else None,
-        "lscpu": subprocess.check_output(["lscpu", "--json"], text=True),
         "thread_environment": {
             key: os.environ.get(key)
             for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
