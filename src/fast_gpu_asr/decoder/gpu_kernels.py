@@ -13,12 +13,16 @@ unreachable before top-k selection. History fingerprints only filter possible
 merges; matching token sequences are verified through their GPU backpointers.
 """
 
+import sys
 from functools import cache
 
 import cupy as cp
 import numpy as np
 
 from ..constants import INT32_MAX, ZIPFORMER_BEAM_SEARCH_THREADS
+
+# NVRTC avoids requiring an MSVC developer shell to run a Windows wheel.
+DECODER_BACKEND = "nvrtc" if sys.platform == "win32" else "nvcc"
 
 CTC_COLLAPSE_KERNEL = cp.RawKernel(
     r"""
@@ -56,7 +60,7 @@ CTC_COLLAPSE_KERNEL = cp.RawKernel(
     """,
     "ctc_collapse",
     options=("--std=c++20",),
-    backend="nvcc",
+    backend=DECODER_BACKEND,
 )
 
 
@@ -122,11 +126,13 @@ HISTORY_HELPERS_SOURCE = r"""
 ZIPFORMER_BEAM_SEARCH_SOURCE = (
     HISTORY_HELPERS_SOURCE
     + r"""
-    #include <climits>
-    #include <cstdint>
+    #include <cuda/std/climits>
+    #include <cuda/std/cstdint>
     #include <cuda_bf16.h>
     #include <cuda_fp16.h>
     #include <math_constants.h>
+
+    using cuda::std::uintptr_t;
 
     #ifndef ZIPFORMER_BEAM
     #error "ZIPFORMER_BEAM must be defined"
@@ -763,7 +769,7 @@ def get_zipformer_beam_search_kernels(
         ZIPFORMER_BEAM_SEARCH_SOURCE,
         "zipformer_beam_search",
         options=(*common_options, "-DZIPFORMER_REGISTER_TOPK=0"),
-        backend="nvcc",
+        backend=DECODER_BACKEND,
     )
     if not register_topk_supported:
         return None, (shared_kernel, shared_memory_bytes), threads
@@ -772,7 +778,7 @@ def get_zipformer_beam_search_kernels(
         ZIPFORMER_BEAM_SEARCH_SOURCE,
         "zipformer_beam_search",
         options=(*common_options, "-DZIPFORMER_REGISTER_TOPK=1"),
-        backend="nvcc",
+        backend=DECODER_BACKEND,
     )
     return (
         (register_kernel, register_shared_memory_bytes),
@@ -825,14 +831,16 @@ ZIPFORMER_FINALIZE_KERNEL = cp.RawKernel(
     """,
     "zipformer_finalize",
     options=("--std=c++20",),
-    backend="nvcc",
+    backend=DECODER_BACKEND,
 )
 
 
 TDT_VALUE_HELPERS_SOURCE = r"""
-    #include <cstdint>
+    #include <cuda/std/cstdint>
     #include <cuda_bf16.h>
     #include <cuda_fp16.h>
+
+    using cuda::std::uintptr_t;
 
     // TensorRT buffers arrive as void pointers, so kernels carry one explicit
     // dtype tag matching the runtime decoder's kernel-dtype map.
@@ -946,6 +954,8 @@ TDT_TOPK_HELPERS_SOURCE = r"""
     """
 
 TDT_SCORE_HELPERS_SOURCE = r"""
+    #include <cuda/std/cmath>
+
     __device__ __forceinline__ float tdt_merge_log_scores(float first, float second)
     {
         // Stable two-term logaddexp. Preserve infinities explicitly because
@@ -1023,7 +1033,7 @@ TDT_PREPARE_INPUTS_KERNEL = cp.RawKernel(
     """,
     "tdt_prepare_inputs",
     options=("--std=c++20",),
-    backend="nvcc",
+    backend=DECODER_BACKEND,
 )
 
 TDT_SELECT_TOKENS_KERNEL = cp.RawKernel(
@@ -1100,7 +1110,7 @@ TDT_SELECT_TOKENS_KERNEL = cp.RawKernel(
     """,
     "tdt_select_tokens",
     options=("--std=c++20",),
-    backend="nvcc",
+    backend=DECODER_BACKEND,
 )
 
 TDT_GROUP_KERNEL = cp.RawKernel(
@@ -1299,7 +1309,7 @@ TDT_GROUP_KERNEL = cp.RawKernel(
     """,
     "tdt_group_candidates",
     options=("--std=c++20",),
-    backend="nvcc",
+    backend=DECODER_BACKEND,
 )
 
 TDT_SELECT_GROUPS_KERNEL = cp.RawKernel(
@@ -1472,7 +1482,7 @@ TDT_SELECT_GROUPS_KERNEL = cp.RawKernel(
     """,
     "tdt_select_groups",
     options=("--std=c++20",),
-    backend="nvcc",
+    backend=DECODER_BACKEND,
 )
 
 TDT_BEAM_SEARCH_KERNEL = cp.RawKernel(
@@ -1864,7 +1874,7 @@ TDT_BEAM_SEARCH_KERNEL = cp.RawKernel(
     """,
     "tdt_beam_search",
     options=("--std=c++20",),
-    backend="nvcc",
+    backend=DECODER_BACKEND,
 )
 
 TDT_FINALIZE_KERNEL = cp.RawKernel(
@@ -1921,7 +1931,7 @@ TDT_FINALIZE_KERNEL = cp.RawKernel(
     """,
     "tdt_finalize",
     options=("--std=c++20",),
-    backend="nvcc",
+    backend=DECODER_BACKEND,
 )
 
 # Advance every unfinished row by one position (one block per row). Outside the

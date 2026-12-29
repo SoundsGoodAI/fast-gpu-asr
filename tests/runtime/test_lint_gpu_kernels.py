@@ -198,7 +198,9 @@ def test_check_fix_and_recheck(
     diff = capsys.readouterr().out
     for path in original:
         if path.name != "other.py":
-            assert f"--- {path.relative_to(cuda_project.parents[1])}\n" in diff
+            assert (
+                f"--- {path.relative_to(cuda_project.parents[1]).as_posix()}\n" in diff
+            )
     assert "-" + KERNEL in diff
     assert "+__global__ void run(float* x)\n" in diff
     assert "other.py" not in diff

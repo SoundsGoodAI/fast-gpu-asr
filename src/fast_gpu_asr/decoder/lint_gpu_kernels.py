@@ -60,20 +60,25 @@ def format_cuda(source: str, path: Path, indent: str = "") -> str:
         raise ValueError(f"ColumnLimit must be an integer greater than {len(indent)}.")
 
     style["ColumnLimit"] = column_limit - len(indent)
-    executable = Path(sys.executable).with_name("clang-format")
-    result = subprocess.run(
-        (
-            str(executable) if executable.is_file() else "clang-format",
-            "--Werror",
-            "--fail-on-incomplete-format",
-            f"--style={json.dumps(style)}",
-            f"--assume-filename={path.with_suffix('.cu')}",
-        ),
-        input=source,
-        text=True,
-        capture_output=True,
-        check=True,
+    executable = Path(sys.executable).with_name(
+        "clang-format.exe" if sys.platform == "win32" else "clang-format"
     )
+    try:
+        result = subprocess.run(
+            (
+                str(executable) if executable.is_file() else "clang-format",
+                "--Werror",
+                "--fail-on-incomplete-format",
+                f"--style={json.dumps(style)}",
+                f"--assume-filename={path.with_suffix('.cu')}",
+            ),
+            input=source,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+    except FileNotFoundError as error:
+        raise FileNotFoundError("clang-format was not found") from error
 
     formatted = "".join(
         indent + line if line.strip() else line for line in io.StringIO(result.stdout)
@@ -195,8 +200,8 @@ def main() -> int:
                     difflib.unified_diff(
                         list(io.StringIO(source)),
                         list(io.StringIO(formatted)),
-                        fromfile=str(path.relative_to(root)),
-                        tofile=str(path.relative_to(root)),
+                        fromfile=path.relative_to(root).as_posix(),
+                        tofile=path.relative_to(root).as_posix(),
                     )
                 )
     except (

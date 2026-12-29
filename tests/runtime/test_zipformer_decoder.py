@@ -3,6 +3,7 @@
 
 """Runtime and validation tests for the Zipformer RNN-T decoder."""
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
 from typing import cast
@@ -318,7 +319,7 @@ def test_zipformer_beam_search_factory_builds_matching_launches(
             kernel = launch[0]
             assert kernel in created_kernels
             assert kernel.name == "zipformer_beam_search"
-            assert kernel.backend == "nvcc"
+            assert kernel.backend == ("nvrtc" if sys.platform == "win32" else "nvcc")
             assert set(kernel.options) == expected_definitions | {
                 "--std=c++20",
                 f"-DZIPFORMER_REGISTER_TOPK={register_topk}",
