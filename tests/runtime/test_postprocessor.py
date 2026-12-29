@@ -89,13 +89,20 @@ class FakeTokenizer:
 
         return self.pieces.index(piece if piece in self.pieces else "<unk>")
 
-    def decode(self, token_batches: list[list[int]]) -> list[str]:
+    def decode(
+        self,
+        token_batches: list[list[int]],
+        *,
+        thread_pool: spm.ThreadPool | None = None,
+    ) -> list[str]:
         """Decode batches while recording calls made by the postprocessor.
 
         Parameters
         ----------
         token_batches : list[list[int]]
             Batched token IDs supplied to SentencePiece.
+        thread_pool : spm.ThreadPool or None
+            Optional SentencePiece workers provided by the postprocessor.
 
         Returns
         -------
@@ -336,6 +343,24 @@ def test_postprocessor_handles_real_sentencepiece_special_tokens(
 
     assert postprocess_one(real_postprocessor, token_ids, timestamps) == expected
     assert decode.call_count == (2 if pieces else 1)
+
+
+def test_repeated_batches_match_individual_decodes(
+    real_postprocessor: PostProcessor,
+) -> None:
+    tokenizer = real_postprocessor.tokenizer
+    pieces = (["▁", "b"], [], ["▁", "<0xC3>", "<0xA9>"], ["<unk>"])
+    tokens = [[tokenizer.piece_to_id(p) for p in row] for row in pieces]
+    times = [[0.01 * i for i in range(len(row))] for row in tokens]
+    expected = [
+        postprocess_one(real_postprocessor, ids, ts)
+        for ids, ts in zip(tokens, times, strict=True)
+    ]
+    for repeats in (8, 2, 1):
+        texts, words = real_postprocessor(
+            [0.1] * (len(tokens) * repeats), tokens * repeats, times * repeats
+        )
+        assert list(zip(texts, words, strict=True)) == expected * repeats
 
 
 def test_postprocessor_missing_standalone_marker_does_not_hide_unknown(

@@ -3,7 +3,9 @@
 
 """Transcription postprocessing."""
 
+import sys
 from math import isfinite
+from os import cpu_count
 from pathlib import Path
 
 import sentencepiece as spm
@@ -27,6 +29,13 @@ class PostProcessor:
         """
 
         self.tokenizer = spm.SentencePieceProcessor(model_file=str(tokenizer_path))
+        # Creating SentencePiece workers for every batch costs more than
+        # decoding short utterances on Windows. Reuse a small pool per model.
+        self._decode_pool = (
+            spm.ThreadPool(min(4, cpu_count() or 1))
+            if sys.platform == "win32"
+            else None
+        )
         self.starts_word = tuple(
             self.tokenizer.id_to_piece(token_id).startswith("▁")
             for token_id in range(self.tokenizer.vocab_size())
@@ -79,7 +88,7 @@ class PostProcessor:
         if not token_ids:
             return [], []
 
-        texts = self.tokenizer.decode(token_ids)
+        texts = self.tokenizer.decode(token_ids, thread_pool=self._decode_pool)
         word_timestamps: list[list[tuple[str, float, float]]] = [[] for _ in token_ids]
         fallback_tokens: list[list[int]] = []
         fallback_words: list[tuple[int, float, float]] = []
@@ -178,7 +187,9 @@ class PostProcessor:
                 fallback_words.append((utt_idx, word_start, word_end))
 
         if fallback_tokens:
-            decoded_words = self.tokenizer.decode(fallback_tokens)
+            decoded_words = self.tokenizer.decode(
+                fallback_tokens, thread_pool=self._decode_pool
+            )
             for word, (utt_idx, word_start, word_end) in zip(
                 decoded_words, fallback_words, strict=True
             ):
