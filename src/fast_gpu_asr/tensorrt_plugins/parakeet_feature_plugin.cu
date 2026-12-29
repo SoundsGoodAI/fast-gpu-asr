@@ -44,20 +44,21 @@ constexpr size_t kTimingCacheIdSize = 256;
 constexpr size_t kPortableSharedMemoryBytes = 48U << 10;
 constexpr int32_t kMaxFrequencies =
     static_cast<int32_t>(kPortableSharedMemoryBytes / sizeof(cufftComplex));
-// FAST_16F converts the unbounded FP32 power spectrum to FP16 before the mel
-// GEMM. Full-scale PCM can exceed FP16's finite range, so retain only compute
-// modes with an FP32-like exponent range for this projection.
-constexpr std::array<int32_t, 3> kMelProjectionTactics{
+// FAST_16F can overflow on full-scale PCM. FAST_16BF preserves the
+// exponent range but its rounding errors can exceed the frontend tolerances
+// after per-channel normalization. Keep TF32 available on Ampere and newer.
+constexpr std::array<int32_t, 2> kMelProjectionTactics{
     kStrictComputeTactic,
-    kFast16BFComputeTactic,
     kFastTF32ComputeTactic,
 };
 static_assert((kParallelNormalizationThreads & (kParallelNormalizationThreads - 1)) == 0);
 
 bool isMelProjectionTactic(int32_t tactic) noexcept
 {
-    return std::find(kMelProjectionTactics.begin(), kMelProjectionTactics.end(), tactic)
-           != kMelProjectionTactics.end();
+    // Older serialized engines may still request FAST_16BF at runtime.
+    return tactic == kFast16BFComputeTactic
+           || std::find(kMelProjectionTactics.begin(), kMelProjectionTactics.end(), tactic)
+                  != kMelProjectionTactics.end();
 }
 
 struct WorkspaceLayout
@@ -458,7 +459,7 @@ class ParakeetFeaturePlugin final : public IPluginV3,
             }
         }
         int const timingCacheLength = std::snprintf(mTimingCacheId.data(), mTimingCacheId.size(),
-            "layout=inplace_fft;normalization=centered;frame_shift=%d;"
+            "layout=inplace_fft;normalization=centered;mel=v2;frame_shift=%d;"
             "normalization_switch=%d;preemph=%.13a;log_eps=%.13a;eps=%.13a",
             parameters.frameShift, mCoalescedNormalizationMinBatch,
             static_cast<double>(parameters.preemph), static_cast<double>(parameters.logEps),

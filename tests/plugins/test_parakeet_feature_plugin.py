@@ -40,7 +40,7 @@ MAX_FFT_LENGTH = 2 * (MAX_FREQUENCIES - 1)
 FEATURE_RTOL = 3e-4
 FEATURE_ATOL = 3e-2
 FEATURE_RMSE_ATOL = 3e-3
-# BF16 mel projection can amplify sparse errors in short, nearly flat channels.
+# Normalization can amplify sparse errors in short, nearly flat channels.
 SHORT_AUDIO_ATOL = 0.15
 FIELD_NAMES = ("frame_shift", "preemph", "log_eps", "eps")
 INT32_SENTINEL = np.iinfo(np.int32).min
@@ -477,7 +477,7 @@ def assert_run_matches_pytorch(
     assert actual.shape == expected.shape
     assert np.isfinite(actual).all()
     np.testing.assert_array_equal(actual_lengths, expected_lengths.numpy())
-    # FAST_16BF mel GEMM can produce sparse outliers; also bound the aggregate error.
+    # Also bound the aggregate error so sparse outliers cannot mask overall drift.
     np.testing.assert_allclose(actual, expected, rtol=FEATURE_RTOL, atol=atol)
     valid_frames = np.arange(actual.shape[1]) < actual_lengths[:, np.newaxis]
     differences = (actual - expected)[valid_frames].astype(np.float64)
