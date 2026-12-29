@@ -3,13 +3,17 @@
 
 """Tests for Cohere ASR runtime helpers, warmup, chunk joining, and AED graphs."""
 
+import weakref
 from contextlib import nullcontext
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import cupy as cp
 import numpy as np
 import pytest
+from cuda.bindings.runtime import cudaError_t
 from omegaconf import OmegaConf
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -290,6 +294,61 @@ def test_init_clamps_warmup_duration_and_syncs_on_model_device_and_stream(
         ("stream_sync", 1),
         ("free_all_blocks", 1),
     ]
+
+
+@pytest.mark.parametrize("tail", [False, True])
+@pytest.mark.parametrize("runtime_oom", [False, True])
+def test_oom_releases_buffers_before_retry(tail: bool, runtime_oom: bool) -> None:
+    asr = CohereASR.__new__(CohereASR)
+    asr.stream = Mock()
+    asr.encoder = SimpleNamespace()
+    asr.tail_encoder = SimpleNamespace() if tail else None
+    encoders = [asr.encoder, asr.tail_encoder] if tail else [asr.encoder]
+    error = (
+        cp.cuda.runtime.CUDARuntimeError(cudaError_t.cudaErrorMemoryAllocation)
+        if runtime_oom
+        else cp.cuda.memory.OutOfMemoryError(2, 1, 1)
+    )
+    refs = []
+
+    def decode(batches, prompt):
+        if not refs:
+            for encoder in encoders:
+                encoder.cuda_graph = object()
+                encoder.cuda_graph_shape = (16, 32000)
+                encoder.audio = encoder.audio_host = encoder.encoder_output = object()
+            # Both the staging cache and the traceback keep the allocation alive.
+            buffer = np.zeros(8)
+            asr.decoder.staged.append(buffer)
+            refs.append(weakref.ref(buffer))
+            raise error
+        assert refs[0]() is None
+        for encoder in encoders:
+            assert encoder.cuda_graph is None and encoder.cuda_graph_shape is None
+            assert encoder.audio is None and encoder.audio_host is None
+            assert encoder.encoder_output is None
+        return [[7]]
+
+    asr.decoder = SimpleNamespace(decode_batches=decode, staged=[])
+    asr.tokenizer = Mock()
+    asr.tokenizer.decode_batch.return_value = ["ok"]
+    with pytest.raises(type(error)) as caught:
+        asr.transcribe_chunks([noise(2)], [1])
+    assert caught.value is error
+    assert asr.transcribe_chunks([noise(1)], [1]) == ["ok"]
+    asr.stream.synchronize.assert_called_once_with()
+
+
+def test_non_oom_cuda_error_propagates_without_cleanup() -> None:
+    asr = CohereASR.__new__(CohereASR)
+    asr.stream = Mock()
+    asr.decoder = Mock()
+    error = cp.cuda.runtime.CUDARuntimeError(cudaError_t.cudaErrorInvalidValue)
+    asr.decoder.decode_batches.side_effect = error
+    with pytest.raises(cp.cuda.runtime.CUDARuntimeError) as caught:
+        asr.transcribe_chunks([noise(1)], [1])
+    assert caught.value is error
+    asr.stream.synchronize.assert_not_called()
 
 
 def _make_fake_aed_decoder(
