@@ -4,6 +4,7 @@
 [![PyPI](https://img.shields.io/pypi/v/fast-gpu-asr)](https://pypi.org/project/fast-gpu-asr/)
 [![Python: 3.12-3.14](https://img.shields.io/badge/python-3.12--3.14-blue)](https://github.com/SoundsGoodAI/fast-gpu-asr/blob/main/pyproject.toml)
 [![Platform: Linux x86-64](https://img.shields.io/badge/platform-Linux_x86--64-526078)](#quick-start)
+[![Windows x64 source build](https://img.shields.io/badge/Windows_x64-source_build-526078)](#windows-x64)
 [![Typing: typed](https://img.shields.io/badge/typing-typed-3b82f6)](https://github.com/SoundsGoodAI/fast-gpu-asr/blob/main/src/fast_gpu_asr/py.typed)
 [![Lint: Ruff](https://img.shields.io/badge/lint-Ruff-30203d?logo=ruff&logoColor=white)](https://github.com/astral-sh/ruff)
 [![License: Apache-2.0](https://img.shields.io/badge/code-Apache--2.0-blue)](https://github.com/SoundsGoodAI/fast-gpu-asr/blob/main/LICENSE)
@@ -61,7 +62,10 @@ We reproduced the [Open ASR Leaderboard](https://github.com/huggingface/open_asr
 
 ## Quick Start
 
-**Requirements:** Linux x86-64, Python 3.12-3.14, a Turing (SM75) or newer NVIDIA GPU, and
+For native Windows, follow the [Windows x64 build instructions](#windows-x64).
+The published Linux wheel and the shell examples below target Linux x86-64.
+
+**Linux requirements** include Python 3.12-3.14, a Turing (SM75) or newer NVIDIA GPU, and
 [NVIDIA driver 580 or newer](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html).
 Driver 580 is the CUDA 13 family minimum; PTX JIT or newer CUDA features may
 require a newer driver. The package uses CUDA 13 and TensorRT.
@@ -461,6 +465,8 @@ reduced-math plugin tactics; check WER alongside throughput when changing precis
 
 ## Build From Source
 
+### Linux x86-64
+
 Provide a CUDA-compatible C++20 host compiler and TensorRT development headers
 (`NvInfer.h`) matching the runtime in `uv.lock`. If the headers are outside the
 compiler's search paths, set `CPLUS_INCLUDE_PATH` to their directory. From the
@@ -481,6 +487,43 @@ uses GitHub releases, with a checksum-verified NVIDIA fallback when the tag is u
 `sm_100`, `sm_103`, `sm_110`, `sm_120`, and `sm_121`, plus a `compute_80` PTX
 fallback. Verify execution and memory requirements on your GPU.
 
+### Windows x64
+
+Use 64-bit CPython 3.12-3.14, a CUDA 13 compatible NVIDIA driver, and `uv`.
+The build also needs the Visual Studio C++ x64 tools, a Windows SDK and
+matching [TensorRT headers](https://github.com/NVIDIA/TensorRT/tree/98adec82349b3ae22aa3f753d733b9a1a84d497d/include).
+Open an x64 Visual Studio Developer PowerShell in the repository root. Set
+`INCLUDE` to point to the directory containing `NvInfer.h`, preserving the MSVC
+and SDK include paths.
+
+```powershell
+$env:INCLUDE = "C:\TensorRT-11.3\include;$env:INCLUDE"
+uv sync --frozen --extra dev
+uv run --frozen python -m fast_gpu_asr.tensorrt_plugins.build
+uv build --wheel
+```
+
+This builds all ten DLLs with the same GPU targets as Linux. The build uses
+`dumpbin.exe` and `lib.exe` to generate temporary import libraries for the
+TensorRT, cuBLAS and cuFFT DLLs supplied by NVIDIA's Python wheels.
+
+To install the `win_amd64` wheel from `dist/`, use a fresh virtual environment
+with CPU-only PyTorch. The installed wheel uses NVRTC for decoder kernels.
+Inference does not require the Visual Studio shell or TensorRT headers.
+
+```powershell
+uv venv .venv-wheel --python 3.12
+$python = ".venv-wheel\Scripts\python.exe"
+uv pip install --python $python torch --index-url https://download.pytorch.org/whl/cpu
+$wheel = Get-Item dist\fast_gpu_asr-*-win_amd64.whl
+uv pip install --python $python $wheel.FullName "tensorrt-cu13==11.3.0.99"
+& $python -c "from fast_gpu_asr.tensorrt_plugins import load_tensorrt_plugins; load_tensorrt_plugins()"
+```
+
+Export engines locally on each platform. Independent TensorRT builds can
+[select different tactics](https://docs.nvidia.com/deeplearning/tensorrt/latest/performance/optimization.html)
+and produce small numerical differences, even on the same GPU.
+
 ## Tests and Packaging
 
 After the source-build setup above, run from the repository root:
@@ -496,7 +539,7 @@ GPU tests skip when CUDA is unavailable; BF16 tests require SM80 (Ampere) or new
 Tests check decoder behavior and numerical tolerances, not identical transcripts
 across precisions. Formatting limits are 88 columns for Python and 100 for CUDA/C++.
 
-**Build a wheel:** `scripts/build_wheel.sh` rebuilds plugins and produces a repaired
+On Linux, `scripts/build_wheel.sh` rebuilds plugins and produces a repaired
 `manylinux_2_27_x86_64` wheel in `dist/`. Pass an output directory to override it.
 This also requires `binutils` and `patchelf` in addition to the source-build
 prerequisites. CUDA and TensorRT remain external dependencies. Source
