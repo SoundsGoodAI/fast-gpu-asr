@@ -283,12 +283,12 @@ def test_cpp_plugin_namespace_matches_python_exact_bytes(tmp_path: Path) -> None
     )
     assert declarations == [TENSORRT_PLUGIN_NAMESPACE]
 
-    compiler = shutil.which("c++")
+    compiler = shutil.which("cl.exe" if WINDOWS else "c++")
     if compiler is None:
         pytest.skip("A C++ compiler is required for the namespace header test.")
 
     source_path = tmp_path / "namespace.cpp"
-    executable_path = tmp_path / "namespace"
+    executable_path = tmp_path / ("namespace.exe" if WINDOWS else "namespace")
     source_path.write_text(
         """
 #include <cstdio>
@@ -309,16 +309,14 @@ int main()
 """,
         encoding="utf8",
     )
+    options = (
+        ("/nologo", "/std:c++20", "/utf-8", f"/Fe{executable_path}")
+        if WINDOWS
+        else ("--std=c++20", "-o", str(executable_path))
+    )
     subprocess.run(
-        (
-            compiler,
-            "--std=c++20",
-            "-I",
-            str(PLUGIN_DIR),
-            str(source_path),
-            "-o",
-            str(executable_path),
-        ),
+        (compiler, *options, "-I", str(PLUGIN_DIR), str(source_path)),
+        cwd=tmp_path,
         check=True,
         timeout=60,
     )

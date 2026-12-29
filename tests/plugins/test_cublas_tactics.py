@@ -11,6 +11,8 @@ import pytest
 import tensorrt as trt
 from cuda.pathfinder import find_nvidia_header_directory
 
+from fast_gpu_asr.tensorrt_plugins.constants import WINDOWS
+
 PLUGIN_DIR = (
     Path(__file__).resolve().parents[2] / "src" / "fast_gpu_asr" / "tensorrt_plugins"
 )
@@ -48,7 +50,7 @@ def compile_and_run(tmp_path: Path, sources: tuple[str, ...]) -> None:
     propagate through subprocess checks, each with a 60-second timeout.
     """
 
-    compiler = shutil.which("c++")
+    compiler = shutil.which("cl.exe" if WINDOWS else "c++")
     if compiler is None:
         pytest.skip("A C++ compiler is required for the cuBLAS tactic header test.")
     cuda_include = find_nvidia_header_directory("cublas")
@@ -70,24 +72,43 @@ def compile_and_run(tmp_path: Path, sources: tuple[str, ...]) -> None:
     for path, source in zip(paths, sources, strict=True):
         path.write_text(source, encoding="utf8")
     executable = tmp_path / "cublas_tactics_test"
-    subprocess.run(
-        (
-            compiler,
+    if WINDOWS:
+        executable = executable.with_suffix(".exe")
+        options = (
+            "/nologo",
+            "/std:c++20",
+            "/utf-8",
+            "/EHsc",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            f"/external:I{cuda_include}",
+            "/external:W0",
+            f"/Fe{executable}",
+        )
+    else:
+        options = (
             "-std=c++20",
             "-Wall",
             "-Wextra",
             "-Werror",
             "-pedantic-errors",
             "-I",
+            str(cuda_include),
+            "-o",
+            str(executable),
+        )
+    subprocess.run(
+        (
+            compiler,
+            *options,
+            "-I",
             str(PLUGIN_DIR),
             "-I",
             str(tmp_path),
-            "-I",
-            str(cuda_include),
             *(str(path) for path in paths),
-            "-o",
-            str(executable),
         ),
+        cwd=tmp_path,
         check=True,
         timeout=60,
     )
