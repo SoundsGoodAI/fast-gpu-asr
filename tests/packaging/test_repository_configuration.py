@@ -665,7 +665,9 @@ def test_ci_publishes_only_its_tested_wheel_with_scoped_credentials() -> None:
 
 def test_gpu_ci_verifies_every_native_plugin_library() -> None:
     gpu_job = load_yaml_mapping(WORKFLOW_PATH)["jobs"]["gpu-tests"]
-    expected_libraries = {library for library, _ in PLUGIN_INITIALIZERS}
+    expected_libraries = {
+        Path(library).with_suffix(".so").name for library, _ in PLUGIN_INITIALIZERS
+    }
     expected_headers = {
         f"fast_gpu_asr/tensorrt_plugins/{path.name}"
         for path in PLUGIN_DIRECTORY.glob("*.h")
@@ -733,6 +735,7 @@ def test_gpu_ci_verifies_every_native_plugin_library() -> None:
         (None, False),
     ),
 )
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux CI shell commands")
 def test_gpu_ci_driver_preflight(driver_version: str | None, accepted: bool) -> None:
     gpu_job = load_yaml_mapping(WORKFLOW_PATH)["jobs"]["gpu-tests"]
     step = get_named_step(gpu_job, "Verify NVIDIA driver")
@@ -757,6 +760,7 @@ def test_gpu_ci_driver_preflight(driver_version: str | None, accepted: bool) -> 
 
 
 @pytest.mark.parametrize("github_status,nvidia_status", ((0, 0), (22, 0), (22, 1)))
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux CI shell commands")
 def test_gpu_ci_selects_headers_from_installed_tensorrt(
     tmp_path: Path, github_status: int, nvidia_status: int
 ) -> None:
@@ -1255,9 +1259,8 @@ def test_generated_plugin_artifacts_are_ignored_and_untracked() -> None:
         "src/fast_gpu_asr/tensorrt_plugins/.plugin-build-example/build.log",
     )
     ignored_artifacts = subprocess.run(
-        ("git", "check-ignore", "--no-index", "--verbose", "--stdin"),
+        ("git", "check-ignore", "--no-index", "--verbose", "--", *generated_paths),
         cwd=REPOSITORY_ROOT,
-        input="\n".join(generated_paths) + "\n",
         capture_output=True,
         text=True,
         timeout=30,
@@ -1283,9 +1286,8 @@ def test_generated_plugin_artifacts_are_ignored_and_untracked() -> None:
     }
     assert versioned_paths
     ignored_sources = subprocess.run(
-        ("git", "check-ignore", "--no-index", "--stdin"),
+        ("git", "check-ignore", "--no-index", "--", *sorted(versioned_paths)),
         cwd=REPOSITORY_ROOT,
-        input="\n".join(sorted(versioned_paths)) + "\n",
         capture_output=True,
         text=True,
         timeout=30,
@@ -1309,6 +1311,7 @@ def test_generated_plugin_artifacts_are_ignored_and_untracked() -> None:
             "ls-files",
             "--",
             "src/fast_gpu_asr/tensorrt_plugins/*.so",
+            "src/fast_gpu_asr/tensorrt_plugins/*.dll",
             "src/fast_gpu_asr/tensorrt_plugins/.plugin-build-*",
         ),
         cwd=REPOSITORY_ROOT,

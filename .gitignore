@@ -7,3 +7,4 @@ __pycache__/
 *.egg-info/
 /src/fast_gpu_asr/tensorrt_plugins/.plugin-build-*/
 src/fast_gpu_asr/tensorrt_plugins/*.so
+src/fast_gpu_asr/tensorrt_plugins/*.dll

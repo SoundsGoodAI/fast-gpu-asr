@@ -12,10 +12,27 @@ CUDA tests under ``tests/runtime`` use a fresh current stream for input setup,
 inference, and assertions. Other test categories retain their own stream setup.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture
+def make_symlink() -> Callable[..., None]:
+    """Skip only the tests that lack permission to create a Windows symlink."""
+
+    def create(
+        link: Path, target: Path | str, *, target_is_directory: bool = False
+    ) -> None:
+        try:
+            link.symlink_to(target, target_is_directory=target_is_directory)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                pytest.skip("Windows requires symlink privileges or Developer Mode.")
+            raise
+
+    return create
 
 
 def cuda_compute_capability() -> int | None:

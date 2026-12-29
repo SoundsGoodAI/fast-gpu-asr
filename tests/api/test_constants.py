@@ -61,6 +61,8 @@ from fast_gpu_asr.tensorrt_plugins.constants import (
     NVCC_OPTIONS,
     PLUGIN_BUILDS,
     PLUGIN_INITIALIZERS,
+    PLUGIN_SUFFIX,
+    WINDOWS,
 )
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -180,14 +182,15 @@ def test_plugin_manifest_matches_native_sources() -> None:
     assert manifest_sources == source_names == set(PLUGIN_NAMES_BY_SOURCE)
     assert len(manifest_sources) == len(PLUGIN_BUILDS)
     assert set(initializers) == {
-        Path(source_name).with_suffix(".so").name for source_name in source_names
+        Path(source_name).with_suffix(PLUGIN_SUFFIX).name
+        for source_name in source_names
     }
     assert (
         len(initializers) == len(set(initializers.values())) == len(PLUGIN_INITIALIZERS)
     )
 
     for source_name, plugin_names in PLUGIN_NAMES_BY_SOURCE.items():
-        library_name = Path(source_name).with_suffix(".so").name
+        library_name = Path(source_name).with_suffix(PLUGIN_SUFFIX).name
         source = (PLUGIN_DIR / source_name).read_text(encoding="utf8")
         declarations = re.findall(
             r'^\s*extern\s+"C"\s+bool\s+'
@@ -250,11 +253,22 @@ def test_nvcc_options_include_supported_architectures_and_ptx_fallback() -> None
         ),
         "--generate-code=arch=compute_80,code=compute_80",
     ) == CUDA_ARCHITECTURE_OPTIONS
+    host_options = (
+        (
+            "--use-local-env",
+            "--cudart=hybrid",
+            "-DNOMINMAX",
+            "-DWIN32_LEAN_AND_MEAN",
+            "-Xcompiler=/MD,/utf-8,/EHsc",
+        )
+        if WINDOWS
+        else ("-Xcompiler=-fPIC",)
+    )
     assert (
         "--std=c++20",
         "-O3",
         "-DNDEBUG",
-        "-Xcompiler=-fPIC",
+        *host_options,
         *CUDA_ARCHITECTURE_OPTIONS,
         "-shared",
     ) == NVCC_OPTIONS

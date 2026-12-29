@@ -27,7 +27,7 @@ from setuptools.command.bdist_wheel import bdist_wheel
 from setuptools.command.sdist import sdist
 from setuptools.errors import FileError
 
-from fast_gpu_asr.tensorrt_plugins.constants import PLUGIN_BUILDS
+from fast_gpu_asr.tensorrt_plugins.constants import PLUGIN_BUILDS, PLUGIN_SUFFIX
 
 REPOSITORY_DIR = Path(__file__).resolve().parents[2]
 SETUP_PATH = REPOSITORY_DIR / "setup.py"
@@ -122,7 +122,7 @@ def wheel_command(setup_options: dict[str, Any], tmp_path: Path) -> bdist_wheel:
     command.plugin_dir = tmp_path
     for name in PLUGIN_NAMES:
         (tmp_path / f"{name}.cu").write_bytes(b"source")
-        (tmp_path / f"{name}.so").write_bytes(b"plugin")
+        (tmp_path / f"{name}{PLUGIN_SUFFIX}").write_bytes(b"plugin")
     return command
 
 
@@ -172,12 +172,20 @@ def create_wheel_test_project(tmp_path: Path) -> Path:
         REPOSITORY_DIR / "src" / "fast_gpu_asr",
         source_dir / "fast_gpu_asr",
         ignore=shutil.ignore_patterns(
-            "*.so", "*.pyc", "*.pyo", "__pycache__", "*.egg-info", ".plugin-build-*"
+            "*.so",
+            "*.dll",
+            "*.pyc",
+            "*.pyo",
+            "__pycache__",
+            "*.egg-info",
+            ".plugin-build-*",
         ),
     )
     plugin_dir = project_dir / "src" / "fast_gpu_asr" / "tensorrt_plugins"
     for plugin_name in PLUGIN_NAMES:
-        (plugin_dir / f"{plugin_name}.so").write_bytes(plugin_name.encode("ascii"))
+        (plugin_dir / f"{plugin_name}{PLUGIN_SUFFIX}").write_bytes(
+            plugin_name.encode("ascii")
+        )
     return project_dir
 
 
@@ -217,7 +225,7 @@ def run_wheel_build(
 def test_setup_registers_binary_distribution_commands(
     setup_options: dict[str, Any],
 ) -> None:
-    assert set(setup_options) == {"cmdclass", "distclass"}
+    assert set(setup_options) == {"cmdclass", "distclass", "exclude_package_data"}
     assert issubclass(setup_options["distclass"], Distribution)
     assert setup_options["distclass"]().has_ext_modules() is True
     commands = setup_options["cmdclass"]
@@ -241,7 +249,7 @@ def test_source_distribution_is_rejected(
 
     assert str(error.value) == (
         "fast-gpu-asr does not support source distributions; build a native wheel "
-        "with scripts/build_wheel.sh."
+        "as described in the README."
     )
 
 
@@ -276,6 +284,11 @@ def test_real_wheel_contains_validated_artifacts_and_binary_metadata(
         for path in (source_dir / "fast_gpu_asr").rglob("*")
         if path.is_file()
     }
+    other_suffix = ".so" if PLUGIN_SUFFIX == ".dll" else ".dll"
+    foreign_library = (
+        source_dir / "fast_gpu_asr" / "tensorrt_plugins" / ("other" + other_suffix)
+    )
+    foreign_library.write_bytes(b"foreign platform")
     for name in ("__pycache__/stale.pyc", "stale.pyo", "stale.egg-info/PKG-INFO"):
         path = source_dir / "fast_gpu_asr" / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,7 +307,8 @@ def test_real_wheel_contains_validated_artifacts_and_binary_metadata(
         actual_files = {
             name: archive.read(name)
             for name in archive_names
-            if name.startswith("fast_gpu_asr/") or name.endswith((".cu", ".h", ".so"))
+            if name.startswith("fast_gpu_asr/")
+            or name.endswith((".cu", ".h", ".so", ".dll"))
         }
         assert actual_files == expected_files
         assert not any(
@@ -374,16 +388,16 @@ def test_real_wheel_contains_validated_artifacts_and_binary_metadata(
     assert SpecifierSet(project_metadata["Requires-Python"]) == SpecifierSet(
         project["requires-python"]
     )
-    assert project_metadata.get_payload() == (project_dir / "README.md").read_text(
-        encoding="utf8"
-    )
+    assert project_metadata.get_payload().replace("\r\n", "\n") == (
+        project_dir / "README.md"
+    ).read_text(encoding="utf8")
     assert entry_points.sections() == ["console_scripts"]
     assert dict(entry_points["console_scripts"]) == project["scripts"]
 
 
 def test_real_wheel_build_runs_plugin_artifact_validation(tmp_path: Path) -> None:
     project_dir = create_wheel_test_project(tmp_path)
-    missing_library = PLUGIN_NAMES[-1] + ".so"
+    missing_library = PLUGIN_NAMES[-1] + PLUGIN_SUFFIX
     (
         project_dir / "src" / "fast_gpu_asr" / "tensorrt_plugins" / missing_library
     ).unlink()
@@ -425,7 +439,7 @@ def test_binary_wheel_propagates_base_build_failure(
 
 
 @pytest.mark.parametrize("change", ("missing", "extra", "substituted"))
-@pytest.mark.parametrize("suffix", (".cu", ".so"))
+@pytest.mark.parametrize("suffix", (".cu", PLUGIN_SUFFIX))
 def test_binary_wheel_rejects_manifest_mismatch(
     wheel_command: bdist_wheel,
     base_wheel_runs: list[bdist_wheel],
@@ -457,21 +471,26 @@ def test_binary_wheel_rejects_manifest_mismatch(
     "artifact_kind", ("directory", "broken_symlink", "valid_symlink", "fifo")
 )
 def test_binary_wheel_reports_nonregular_artifacts(
-    wheel_command: bdist_wheel, base_wheel_runs: list[bdist_wheel], artifact_kind: str
+    make_symlink,
+    wheel_command: bdist_wheel,
+    base_wheel_runs: list[bdist_wheel],
+    artifact_kind: str,
 ) -> None:
-    artifact_names = [f"{PLUGIN_NAMES[-1]}.so", f"{PLUGIN_NAMES[0]}.cu"]
+    artifact_names = [f"{PLUGIN_NAMES[-1]}{PLUGIN_SUFFIX}", f"{PLUGIN_NAMES[0]}.cu"]
     for name in artifact_names:
         path = wheel_command.plugin_dir / name
         path.unlink()
         if artifact_kind == "directory":
             path.mkdir()
         elif artifact_kind == "fifo":
+            if not hasattr(os, "mkfifo"):
+                pytest.skip("FIFOs require POSIX.")
             os.mkfifo(path)
         else:
             target = path.with_suffix(".target")
             if artifact_kind == "valid_symlink":
                 target.write_bytes(b"plugin")
-            path.symlink_to(target)
+            make_symlink(path, target)
 
     with pytest.raises(FileError) as error:
         wheel_command.run()
@@ -486,7 +505,7 @@ def test_binary_wheel_reports_nonregular_artifacts(
 def test_binary_wheel_reports_every_empty_artifact(
     wheel_command: bdist_wheel, base_wheel_runs: list[bdist_wheel]
 ) -> None:
-    artifact_names = [f"{PLUGIN_NAMES[-1]}.cu", f"{PLUGIN_NAMES[0]}.so"]
+    artifact_names = [f"{PLUGIN_NAMES[-1]}.cu", f"{PLUGIN_NAMES[0]}{PLUGIN_SUFFIX}"]
     for artifact_name in artifact_names:
         (wheel_command.plugin_dir / artifact_name).write_bytes(b"")
 

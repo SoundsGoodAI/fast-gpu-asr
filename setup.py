@@ -11,6 +11,10 @@ from setuptools.command.bdist_wheel import bdist_wheel
 from setuptools.command.sdist import sdist
 from setuptools.errors import FileError
 
+PLUGIN_DIR = Path(__file__).parent / "src" / "fast_gpu_asr" / "tensorrt_plugins"
+PLUGIN_MANIFEST = run_path(str(PLUGIN_DIR / "constants.py"))
+PLUGIN_SUFFIX = PLUGIN_MANIFEST["PLUGIN_SUFFIX"]
+
 
 class BinaryDistribution(Distribution):
     """Distribution metadata for packaged TensorRT shared libraries."""
@@ -30,12 +34,9 @@ class BinaryDistribution(Distribution):
 class BinaryWheel(bdist_wheel):
     """Wheel builder for Python-ABI-independent TensorRT plugin binaries."""
 
-    plugin_dir = Path(__file__).parent / "src" / "fast_gpu_asr" / "tensorrt_plugins"
+    plugin_dir = PLUGIN_DIR
     plugin_names = {
-        Path(source_name).stem
-        for source_name, _ in run_path(str(plugin_dir / "constants.py"))[
-            "PLUGIN_BUILDS"
-        ]
+        Path(source_name).stem for source_name, _ in PLUGIN_MANIFEST["PLUGIN_BUILDS"]
     }
 
     def run(self) -> None:
@@ -49,7 +50,7 @@ class BinaryWheel(bdist_wheel):
         """
 
         sources = tuple(self.plugin_dir.glob("*.cu"))
-        libraries = tuple(self.plugin_dir.glob("*.so"))
+        libraries = tuple(self.plugin_dir.glob(f"*{PLUGIN_SUFFIX}"))
         invalid_artifacts = sorted(
             path.name
             for path in (*sources, *libraries)
@@ -109,11 +110,17 @@ class UnsupportedSourceDistribution(sdist):
 
         raise FileError(
             "fast-gpu-asr does not support source distributions; build a native "
-            "wheel with scripts/build_wheel.sh."
+            "wheel as described in the README."
         )
 
 
 setup(
     cmdclass={"bdist_wheel": BinaryWheel, "sdist": UnsupportedSourceDistribution},
+    # The same checkout may be used from Windows and WSL.
+    exclude_package_data={
+        "fast_gpu_asr.tensorrt_plugins": [
+            "*.so" if PLUGIN_SUFFIX == ".dll" else "*.dll"
+        ]
+    },
     distclass=BinaryDistribution,
 )

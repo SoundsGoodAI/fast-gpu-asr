@@ -368,7 +368,7 @@ class ZipformerFeaturePlugin final : public IPluginV3,
     {
         int const timingCacheLength = std::snprintf(mTimingCacheId.data(), mTimingCacheId.size(),
             "layout=inplace;frame_length=%d;frame_shift=%d;left_padding=%d;"
-            "min_frames=%d;preemph=%a;zero_log=%a",
+            "min_frames=%d;preemph=%.13a;zero_log=%.13a",
             parameters.frameLength, parameters.frameShift, parameters.leftPadding,
             parameters.minFrames, static_cast<double>(parameters.preemph),
             static_cast<double>(parameters.zeroLog));

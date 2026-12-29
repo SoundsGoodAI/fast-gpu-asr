@@ -69,6 +69,10 @@ def build_environment(
         lifetime, and installation run through the production functions.
     """
 
+    # These fixtures model the GNU linker even when running on Windows.
+    monkeypatch.setattr(build_module, "WINDOWS", False)
+    monkeypatch.setattr(build_module, "PLUGIN_SUFFIX", ".so")
+    monkeypatch.setattr(build_module, "TENSORRT_LIBRARY", "libnvinfer.so.11")
     source_dir = tmp_path / "plugins"
     source_dir.mkdir()
     for source_name, _ in TEST_PLUGIN_BUILDS:
@@ -88,8 +92,8 @@ def build_environment(
         source_dir=source_dir,
         tensorrt_library=tensorrt_library,
         installed=installed,
-        nvcc=Mock(return_value="/cuda/bin/nvcc"),
-        headers=Mock(side_effect=lambda name: f"/cuda/{name}/include"),
+        nvcc=Mock(return_value=str(Path("/cuda/bin/nvcc"))),
+        headers=Mock(side_effect=lambda name: str(Path(f"/cuda/{name}/include"))),
         libraries=Mock(
             side_effect=lambda name: SimpleNamespace(
                 abs_path=f"/cuda/{name}/lib{name}.so.13"
@@ -134,6 +138,8 @@ def test_build_plugin_uses_exact_headers_and_libraries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = Mock()
+    monkeypatch.setattr(build_module, "WINDOWS", False)
+    monkeypatch.setattr(build_module, "PLUGIN_SUFFIX", ".so")
     monkeypatch.setattr(build_module.subprocess, "run", run)
     output_dir = tmp_path / "output"
 
@@ -149,19 +155,19 @@ def test_build_plugin_uses_exact_headers_and_libraries(
 
     run.assert_called_once_with(
         (
-            "/cuda/bin/nvcc",
+            str(Path("/cuda/bin/nvcc")),
             *build_module.NVCC_OPTIONS,
             "-I",
-            "/cuda/include",
+            str(Path("/cuda/include")),
             "-I",
-            "/cublas/include",
+            str(Path("/cublas/include")),
             "plugin.cu",
             "-o",
             str(output_dir / "plugin.so"),
             "-L",
-            "/tensorrt/lib",
+            str(Path("/tensorrt/lib")),
             "-L",
-            "/cuda/lib",
+            str(Path("/cuda/lib")),
             "-l:libnvinfer.so.11",
             "-l:libcudart.so.13",
             "-l:libcublas.so.13",
@@ -169,6 +175,60 @@ def test_build_plugin_uses_exact_headers_and_libraries(
         cwd=tmp_path,
         check=True,
     )
+
+
+def test_build_windows_dll_exports_initializer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = Mock()
+    monkeypatch.setattr(build_module.subprocess, "run", run)
+    monkeypatch.setattr(build_module, "WINDOWS", True)
+    monkeypatch.setattr(build_module, "PLUGIN_SUFFIX", ".dll")
+    monkeypatch.setattr(
+        build_module, "PLUGIN_INITIALIZERS", (("test.dll", "initTest"),)
+    )
+    source = tmp_path / "source dir"
+    output = tmp_path / "output"
+    libraries = (output / "nvinfer_11.lib", output / "cublas64_13.lib")
+    build_module.build_plugin(
+        Path("nvcc.exe"), source, output, libraries[0], (), "test.cu", libraries[1:]
+    )
+    run.assert_called_once_with(
+        (
+            "nvcc.exe",
+            *build_module.NVCC_OPTIONS,
+            str(source / "test.cu"),
+            "-o",
+            str(output / "test.dll"),
+            "-Xlinker",
+            "/EXPORT:initTest",
+            *map(str, libraries),
+        ),
+        cwd=output,
+        check=True,
+    )
+
+
+def test_import_library_uses_only_c_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exports = (
+        b"    1  0 0000ABC0 createInferBuilder_INTERNAL\r\n"
+        b"    2  1 0000ABC1 ?decorated@@YAXXZ\r\n"
+        b"    3  2 0000ABC2 getInferLibVersion\r\n"
+    )
+    monkeypatch.setattr(build_module.subprocess, "check_output", lambda _: exports)
+    run = Mock()
+    monkeypatch.setattr(build_module.subprocess, "run", run)
+    library = build_module.windows_import_library(Path("nvinfer_11.dll"), tmp_path)
+    assert library == tmp_path / "nvinfer_11.lib"
+    assert library.with_suffix(".def").read_bytes().splitlines() == [
+        b"LIBRARY nvinfer_11.dll",
+        b"EXPORTS",
+        b"createInferBuilder_INTERNAL",
+        b"getInferLibVersion",
+    ]
+    assert f"/out:{library}" in run.call_args.args[0]
 
 
 def test_cli_reports_missing_tensorrt_library(
@@ -183,7 +243,7 @@ def test_cli_reports_missing_tensorrt_library(
         runpy.run_module(build_module.__name__, run_name="__main__")
 
     assert str(error.value) == (
-        f"TensorRT library not found: {tmp_path / 'libnvinfer.so.11'}"
+        f"TensorRT library not found: {tmp_path / build_module.TENSORRT_LIBRARY}"
     )
 
 
@@ -214,12 +274,12 @@ def test_main_builds_and_replaces_only_manifest_plugins(
     include_options = tuple(
         option
         for name in TEST_CUDA_BUILD_LIBRARIES
-        for option in ("-I", f"/cuda/{name}/include")
+        for option in ("-I", str(Path(f"/cuda/{name}/include")))
     )
     expected_calls = [
         call(
             (
-                "/cuda/bin/nvcc",
+                str(Path("/cuda/bin/nvcc")),
                 *build_module.NVCC_OPTIONS,
                 *include_options,
                 source_name,
@@ -227,7 +287,11 @@ def test_main_builds_and_replaces_only_manifest_plugins(
                 str(output_dir / Path(source_name).with_suffix(".so")),
                 "-L",
                 str(env.tensorrt_library.parent),
-                *(option for name in libraries for option in ("-L", f"/cuda/{name}")),
+                *(
+                    option
+                    for name in libraries
+                    for option in ("-L", str(Path(f"/cuda/{name}")))
+                ),
                 "-l:libnvinfer.so.11",
                 *(f"-l:lib{name}.so.13" for name in libraries),
             ),
@@ -250,14 +314,14 @@ def test_main_deduplicates_cuda_include_directories(
     build_environment: SimpleNamespace,
 ) -> None:
     env = build_environment
-    env.headers.side_effect = lambda name: "/cuda/include"
+    env.headers.side_effect = lambda name: str(Path("/cuda/include"))
 
     build_module.main()
 
     assert env.compiler.call_count == 2
     for invocation in env.compiler.call_args_list:
         command = invocation.args[0]
-        assert command.count("-I") == command.count("/cuda/include") == 1
+        assert command.count("-I") == command.count(str(Path("/cuda/include"))) == 1
 
 
 @pytest.mark.parametrize(
@@ -289,7 +353,7 @@ def test_main_stops_before_compilation_when_discovery_fails(
         if dependency == "headers":
             env.headers.side_effect = [
                 *(
-                    f"/cuda/{name}/include"
+                    str(Path(f"/cuda/{name}/include"))
                     for name in TEST_CUDA_BUILD_LIBRARIES[:index]
                 ),
                 None,
@@ -433,6 +497,7 @@ def test_main_drains_workers_before_cleanup_on_failure(
 )
 @pytest.mark.parametrize("invalid_name", ("first.so", "second.so"))
 def test_main_checks_every_output_before_installing(
+    make_symlink,
     build_environment: SimpleNamespace,
     invalid_output: str,
     message: str,
@@ -463,13 +528,13 @@ def test_main_checks_every_output_before_installing(
         elif invalid_output == "symlink":
             target = output.with_suffix(".target")
             target.write_bytes(b"compiled")
-            output.symlink_to(target.name)
+            make_symlink(output, target.name)
 
     env.compiler.side_effect = invalid_compile
 
     with pytest.raises(RuntimeError, match=message) as error:
         build_module.main()
 
-    assert str(error.value).endswith(f"/{invalid_name}")
+    assert Path(str(error.value)).name == invalid_name
     assert env.compiler.call_count == 2
     assert_build_unchanged(env)

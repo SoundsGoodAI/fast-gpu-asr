@@ -6,17 +6,16 @@
 from __future__ import annotations
 
 import ctypes
-import subprocess
 from pathlib import Path
 
 import cupy as cp
 import pytest
-import tensorrt_libs
-from cuda import pathfinder as cuda_pathfinder
 
+from fast_gpu_asr.tensorrt_plugins.build import build_plugin, prepare_build
 from fast_gpu_asr.tensorrt_plugins.constants import (
     CUDA_ARCHITECTURE_OPTIONS,
     NVCC_OPTIONS,
+    PLUGIN_SUFFIX,
 )
 
 
@@ -77,36 +76,8 @@ def compile_and_load_plugin(
     if not source_path.is_file():
         raise FileNotFoundError(f"Plugin source not found: {source_path}")
 
-    nvcc = cuda_pathfinder.find_nvidia_binary_utility("nvcc")
-    if nvcc is None:
-        raise RuntimeError(
-            "nvcc is required to compile the native plugin test library."
-        )
-
-    tensorrt_library_path = (
-        Path(tensorrt_libs.__file__).resolve().parent / "libnvinfer.so.11"
-    )
-    if not tensorrt_library_path.is_file():
-        raise FileNotFoundError(f"TensorRT library not found: {tensorrt_library_path}")
-
-    cuda_include_dirs: list[Path] = []
-    cuda_library_paths: list[Path] = []
-    for name in cuda_libraries:
-        include_dir = cuda_pathfinder.find_nvidia_header_directory(name)
-        if include_dir is None:
-            raise RuntimeError(f"CUDA headers for {name} were not found.")
-
-        include_dir = Path(include_dir)
-        if include_dir not in cuda_include_dirs:
-            cuda_include_dirs.append(include_dir)
-
-        library_path = Path(cuda_pathfinder.load_nvidia_dynamic_lib(name).abs_path)
-        if not library_path.is_file():
-            raise FileNotFoundError(f"CUDA library not found: {library_path}")
-        cuda_library_paths.append(library_path)
-
-    library_paths = (tensorrt_library_path, *cuda_library_paths)
-    library_dirs = tuple(dict.fromkeys(path.parent for path in library_paths))
+    output_dir = tmp_path_factory.mktemp("tensorrt_plugins")
+    nvcc, tensorrt, includes, libraries = prepare_build(output_dir, cuda_libraries)
     compute_capability = str(cp.cuda.Device().compute_capability)
     if not compute_capability.isdecimal():
         raise RuntimeError(f"Invalid CUDA compute capability: {compute_capability!r}")
@@ -120,27 +91,17 @@ def compile_and_load_plugin(
         ),
         *NVCC_OPTIONS[architecture_end:],
     )
-    output_path = (
-        tmp_path_factory.mktemp("tensorrt_plugins")
-        / source_path.with_suffix(".so").name
+    build_plugin(
+        nvcc,
+        source_path.parent,
+        output_dir,
+        tensorrt,
+        includes,
+        source_name,
+        tuple(libraries.values()),
+        nvcc_options=nvcc_options,
     )
-    subprocess.run(
-        (
-            str(nvcc),
-            *nvcc_options,
-            *(option for path in cuda_include_dirs for option in ("-I", str(path))),
-            str(source_path),
-            "-o",
-            str(output_path),
-            *(
-                option
-                for library_dir in library_dirs
-                for option in ("-L", str(library_dir))
-            ),
-            *(f"-l:{path.name}" for path in library_paths),
-        ),
-        check=True,
-    )
+    output_path = output_dir / source_path.with_suffix(PLUGIN_SUFFIX).name
     if not output_path.is_file():
         raise FileNotFoundError(f"Compiler output not found: {output_path}")
     if output_path.stat().st_size == 0:

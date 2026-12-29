@@ -3,6 +3,12 @@
 
 """Constants shared by TensorRT plugin building and loading."""
 
+import sys
+
+WINDOWS = sys.platform == "win32"
+PLUGIN_SUFFIX = ".dll" if WINDOWS else ".so"
+TENSORRT_LIBRARY = "nvinfer_11.dll" if WINDOWS else "libnvinfer.so.11"
+
 CUDA_ARCHITECTURE_OPTIONS = (
     "--generate-code=arch=compute_75,code=sm_75",
     "--generate-code=arch=compute_80,code=sm_80",
@@ -18,11 +24,22 @@ CUDA_ARCHITECTURE_OPTIONS = (
     "--generate-code=arch=compute_121,code=sm_121",
     "--generate-code=arch=compute_80,code=compute_80",
 )
+_HOST_OPTIONS = (
+    (
+        "--use-local-env",
+        "--cudart=hybrid",
+        "-DNOMINMAX",
+        "-DWIN32_LEAN_AND_MEAN",
+        "-Xcompiler=/MD,/utf-8,/EHsc",
+    )
+    if WINDOWS
+    else ("-Xcompiler=-fPIC",)
+)
 NVCC_OPTIONS = (
     "--std=c++20",
     "-O3",
     "-DNDEBUG",
-    "-Xcompiler=-fPIC",
+    *_HOST_OPTIONS,
     *CUDA_ARCHITECTURE_OPTIONS,
     "-shared",
 )
@@ -45,25 +62,37 @@ CUDA_RUNTIME_LIBRARIES = ("cudart", "cublasLt", "cublas", "cufft")
 
 PLUGIN_INITIALIZERS = (
     (
-        "zipformer_attention_value_plugin.so",
+        f"zipformer_attention_value_plugin{PLUGIN_SUFFIX}",
         "initFastGpuAsrZipformerAttentionValuePlugin",
     ),
     (
-        "zipformer_relative_attention_plugin.so",
+        f"zipformer_relative_attention_plugin{PLUGIN_SUFFIX}",
         "initFastGpuAsrZipformerRelativeAttentionPlugin",
     ),
-    ("zipformer_convolution_plugin.so", "initFastGpuAsrZipformerConvolutionPlugin"),
-    ("zipformer_feature_plugin.so", "initFastGpuAsrZipformerFeaturePlugin"),
-    ("zipformer_resampling_plugin.so", "initFastGpuAsrZipformerResamplingPlugins"),
     (
-        "zipformer_output_assembly_plugin.so",
+        f"zipformer_convolution_plugin{PLUGIN_SUFFIX}",
+        "initFastGpuAsrZipformerConvolutionPlugin",
+    ),
+    (
+        f"zipformer_feature_plugin{PLUGIN_SUFFIX}",
+        "initFastGpuAsrZipformerFeaturePlugin",
+    ),
+    (
+        f"zipformer_resampling_plugin{PLUGIN_SUFFIX}",
+        "initFastGpuAsrZipformerResamplingPlugins",
+    ),
+    (
+        f"zipformer_output_assembly_plugin{PLUGIN_SUFFIX}",
         "initFastGpuAsrZipformerOutputAssemblyPlugin",
     ),
-    ("parakeet_feature_plugin.so", "initFastGpuAsrParakeetFeaturePlugin"),
+    (f"parakeet_feature_plugin{PLUGIN_SUFFIX}", "initFastGpuAsrParakeetFeaturePlugin"),
     (
-        "parakeet_relative_attention_plugin.so",
+        f"parakeet_relative_attention_plugin{PLUGIN_SUFFIX}",
         "initFastGpuAsrParakeetRelativeAttentionPlugin",
     ),
-    ("parakeet_convolution_plugin.so", "initFastGpuAsrParakeetConvolutionPlugin"),
-    ("decode_attention_plugin.so", "initFastGpuAsrDecodeAttentionPlugin"),
+    (
+        f"parakeet_convolution_plugin{PLUGIN_SUFFIX}",
+        "initFastGpuAsrParakeetConvolutionPlugin",
+    ),
+    (f"decode_attention_plugin{PLUGIN_SUFFIX}", "initFastGpuAsrDecodeAttentionPlugin"),
 )

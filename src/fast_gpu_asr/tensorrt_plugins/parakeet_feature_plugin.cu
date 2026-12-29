@@ -39,7 +39,8 @@ constexpr int32_t kThreadsPerBlock = 256;
 constexpr int32_t kParallelNormalizationThreads = 64;
 constexpr int32_t kCoalescedNormalizationThreads = 128;
 constexpr int32_t kMaxBlocks = 65535;
-constexpr size_t kTimingCacheIdSize = 160;
+// Reserve space for all 13 hexadecimal fraction digits of each cache-key value.
+constexpr size_t kTimingCacheIdSize = 256;
 constexpr size_t kPortableSharedMemoryBytes = 48U << 10;
 constexpr int32_t kMaxFrequencies =
     static_cast<int32_t>(kPortableSharedMemoryBytes / sizeof(cufftComplex));
@@ -458,7 +459,7 @@ class ParakeetFeaturePlugin final : public IPluginV3,
         }
         int const timingCacheLength = std::snprintf(mTimingCacheId.data(), mTimingCacheId.size(),
             "layout=inplace_fft;normalization=centered;frame_shift=%d;"
-            "normalization_switch=%d;preemph=%a;log_eps=%a;eps=%a",
+            "normalization_switch=%d;preemph=%.13a;log_eps=%.13a;eps=%.13a",
             parameters.frameShift, mCoalescedNormalizationMinBatch,
             static_cast<double>(parameters.preemph), static_cast<double>(parameters.logEps),
             static_cast<double>(parameters.eps));

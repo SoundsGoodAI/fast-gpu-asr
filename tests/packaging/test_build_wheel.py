@@ -13,6 +13,8 @@ from typing import NotRequired, TypedDict
 
 import pytest
 
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux wheel script")
+
 SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "build_wheel.sh"
 RAW_WHEEL = "fast_gpu_asr-0-py3-none-linux_x86_64.whl"
 REPAIRED_WHEEL = "fast_gpu_asr-0-py3-none-manylinux_2_27_x86_64.whl"
