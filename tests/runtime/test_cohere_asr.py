@@ -298,12 +298,23 @@ def test_init_clamps_warmup_duration_and_syncs_on_model_device_and_stream(
 
 @pytest.mark.parametrize("tail", [False, True])
 @pytest.mark.parametrize("runtime_oom", [False, True])
-def test_oom_releases_buffers_before_retry(tail: bool, runtime_oom: bool) -> None:
+def test_oom_releases_buffers_before_retry(
+    monkeypatch: pytest.MonkeyPatch, tail: bool, runtime_oom: bool
+) -> None:
     asr = CohereASR.__new__(CohereASR)
-    asr.stream = Mock()
-    asr.encoder = SimpleNamespace()
-    asr.tail_encoder = SimpleNamespace() if tail else None
+    asr.decoder, _ = _make_fake_aed_decoder(monkeypatch, use_graphs=True)
+    asr.stream = asr.decoder.stream
+    monkeypatch.setattr(asr.stream, "synchronize", Mock())
+    asr.batch_size = asr.decoder.capacity_batch
+    encoded = _encode_specs([(5, 10, 3)], 1)
+    asr.encoder = Mock(return_value=encoded)
+    asr.tail_encoder = Mock(batch_size=1, return_value=encoded) if tail else None
     encoders = [asr.encoder, asr.tail_encoder] if tail else [asr.encoder]
+    for encoder in encoders:
+        encoder.cuda_graph = object()
+        encoder.cuda_graph_shape = (16, 32000)
+        encoder.audio = encoder.audio_host = encoder.encoder_output = object()
+        encoder.context_memory, encoder.context_memory_size = object(), 1024
     error = (
         cp.cuda.runtime.CUDARuntimeError(cudaError_t.cudaErrorMemoryAllocation)
         if runtime_oom
@@ -311,32 +322,33 @@ def test_oom_releases_buffers_before_retry(tail: bool, runtime_oom: bool) -> Non
     )
     refs = []
 
-    def decode(batches, prompt):
-        if not refs:
-            for encoder in encoders:
-                encoder.cuda_graph = object()
-                encoder.cuda_graph_shape = (16, 32000)
-                encoder.audio = encoder.audio_host = encoder.encoder_output = object()
-            # Both the staging cache and the traceback keep the allocation alive.
-            buffer = np.zeros(8)
-            asr.decoder.staged.append(buffer)
-            refs.append(weakref.ref(buffer))
-            raise error
-        assert refs[0]() is None
-        for encoder in encoders:
-            assert encoder.cuda_graph is None and encoder.cuda_graph_shape is None
-            assert encoder.audio is None and encoder.audio_host is None
-            assert encoder.encoder_output is None
-        return [[7]]
+    def fail_after_staging(stream_ptr):
+        assert asr.decoder.staged
+        # The caller keeps the exception, so this frame would retain the buffer.
+        buffer = np.zeros(8)
+        refs.append(weakref.ref(buffer))
+        raise error
 
-    asr.decoder = SimpleNamespace(decode_batches=decode, staged=[])
     asr.tokenizer = Mock()
     asr.tokenizer.decode_batch.return_value = ["ok"]
-    with pytest.raises(type(error)) as caught:
-        asr.transcribe_chunks([noise(2)], [1])
+    with monkeypatch.context() as patch:
+        patch.setattr(asr.decoder.cross_kv, "execute_async_v3", fail_after_staging)
+        with pytest.raises(type(error)) as caught:
+            asr.transcribe_chunks([noise(2)], [1])
     assert caught.value is error
-    assert asr.transcribe_chunks([noise(1)], [1]) == ["ok"]
+    (asr.tail_encoder if tail else asr.encoder).assert_called_once()
     asr.stream.synchronize.assert_called_once_with()
+    assert refs[0]() is None
+    assert not asr.decoder.staged
+    for encoder in encoders:
+        assert encoder.cuda_graph is None and encoder.cuda_graph_shape is None
+        assert encoder.audio is None and encoder.audio_host is None
+        assert encoder.encoder_output is None
+        assert encoder.context_memory is None and encoder.context_memory_size == 0
+    assert asr.transcribe_chunks([noise(1)], [1]) == ["ok"]
+    (tokens,) = asr.tokenizer.decode_batch.call_args.args[0]
+    assert len(tokens) == 10
+    assert asr.decoder.staged
 
 
 def test_non_oom_cuda_error_propagates_without_cleanup() -> None:

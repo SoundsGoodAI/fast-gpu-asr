@@ -279,6 +279,8 @@ class CohereASR:
                 # A captured graph still points at the old input and output.
                 encoder.cuda_graph = encoder.cuda_graph_shape = None
                 encoder.audio = encoder.audio_host = encoder.encoder_output = None
+                # TensorRT's workspace is allocated outside the CuPy pool.
+                encoder.context_memory, encoder.context_memory_size = None, 0
         self.decoder.staged.clear()
 
     def encode(
