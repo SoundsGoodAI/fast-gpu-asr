@@ -3,12 +3,27 @@
 
 """Transcription postprocessing."""
 
+import os
 from math import isfinite
 from pathlib import Path
+from threading import local
 
 import sentencepiece as spm
 
 from ..utils import ASRInferenceError
+
+_decode_workers = local()
+
+
+def _discard_decode_workers() -> None:
+    # Drop all callers' pools while the native threads can still be joined.
+    # A forked child inherits the queues but none of their workers.
+    global _decode_workers
+    _decode_workers = local()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=_discard_decode_workers)
 
 
 class PostProcessor:
@@ -41,6 +56,16 @@ class PostProcessor:
             or self.tokenizer.is_control(token_id)
             or self.tokenizer.is_byte(token_id)
         }
+
+    def _decode(self, tokens: list[list[int]]) -> list[str]:
+        if len(tokens) == 1:
+            return [self.tokenizer.decode(tokens[0])]
+
+        # Keep native workers local to each caller and out of pickled processors.
+        workers = _decode_workers
+        if not hasattr(workers, "pool"):
+            workers.pool = spm.ThreadPool(min(4, os.cpu_count() or 1))
+        return self.tokenizer.decode(tokens, thread_pool=workers.pool)
 
     def __call__(
         self,
@@ -79,7 +104,7 @@ class PostProcessor:
         if not token_ids:
             return [], []
 
-        texts = self.tokenizer.decode(token_ids)
+        texts = self._decode(token_ids)
         word_timestamps: list[list[tuple[str, float, float]]] = [[] for _ in token_ids]
         fallback_tokens: list[list[int]] = []
         fallback_words: list[tuple[int, float, float]] = []
@@ -178,7 +203,7 @@ class PostProcessor:
                 fallback_words.append((utt_idx, word_start, word_end))
 
         if fallback_tokens:
-            decoded_words = self.tokenizer.decode(fallback_tokens)
+            decoded_words = self._decode(fallback_tokens)
             for word, (utt_idx, word_start, word_end) in zip(
                 decoded_words, fallback_words, strict=True
             ):
