@@ -3,6 +3,10 @@
 
 """Tests for SentencePiece text and word-timestamp postprocessing."""
 
+import multiprocessing
+import pickle
+from concurrent.futures import ProcessPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -30,6 +34,7 @@ class FakeTokenizer:
         """
 
         self.decode_calls: list[list[list[int]]] = []
+        self.decode_pools: list[spm.ThreadPool | None] = []
 
     def vocab_size(self) -> int:
         """Return the number of pieces in the deterministic vocabulary.
@@ -89,28 +94,38 @@ class FakeTokenizer:
 
         return self.pieces.index(piece if piece in self.pieces else "<unk>")
 
-    def decode(self, token_batches: list[list[int]]) -> list[str]:
-        """Decode batches while recording calls made by the postprocessor.
+    def decode(
+        self,
+        tokens: list[int] | list[list[int]],
+        *,
+        thread_pool: spm.ThreadPool | None = None,
+    ) -> str | list[str]:
+        """Decode one or more sequences and record calls as batches.
 
         Parameters
         ----------
-        token_batches : list[list[int]]
-            Batched token IDs supplied to SentencePiece.
+        tokens : list[int] or list[list[int]]
+            Token IDs supplied to SentencePiece.
+        thread_pool : spm.ThreadPool or None
+            Optional workers supplied for batched decoding.
 
         Returns
         -------
-        list[str]
+        str or list[str]
             Decoded text for each sequence. Unknown tokens introduce whitespace
             to exercise word-boundary fallback without a real tokenizer.
         """
 
+        single = not tokens or isinstance(tokens[0], int)
+        token_batches = [tokens] if single else tokens
         self.decode_calls.append(token_batches)
+        self.decode_pools.append(thread_pool)
         texts = []
         for token_ids in token_batches:
             text = "".join(self.pieces[token_id] for token_id in token_ids)
             text = text.replace("▁", " ").replace("<unk>", " <unk> ")
             texts.append(" ".join(text.split()))
-        return texts
+        return texts[0] if single else texts
 
 
 @pytest.fixture
@@ -198,6 +213,7 @@ def test_postprocessor_groups_sentencepiece_words(postprocessor: PostProcessor) 
         [("1x", 0.0, 0.04), ("2", 0.04, 0.1)],
     )
     assert postprocessor.tokenizer.decode_calls == [[[1, 5, 2]]]
+    assert postprocessor.tokenizer.decode_pools == [None]
 
 
 @pytest.mark.parametrize(
@@ -261,6 +277,10 @@ def test_postprocessor_batches_fallback_words(postprocessor: PostProcessor) -> N
         ],
     )
     assert postprocessor.tokenizer.decode_calls == [token_ids, [[1, 3], [2, 5], [1, 3]]]
+    first, fallback = postprocessor.tokenizer.decode_pools
+    assert first is not None and fallback is first
+    postprocessor([0.1, 0.2, 0.3], token_ids, timestamps)
+    assert postprocessor.tokenizer.decode_pools[-1] is first
 
 
 def test_postprocessor_handles_empty_inputs(postprocessor: PostProcessor) -> None:
@@ -336,6 +356,64 @@ def test_postprocessor_handles_real_sentencepiece_special_tokens(
 
     assert postprocess_one(real_postprocessor, token_ids, timestamps) == expected
     assert decode.call_count == (2 if pieces else 1)
+
+
+def test_postprocessor_repeats_and_copies_mixed_batches(
+    real_postprocessor: PostProcessor,
+) -> None:
+    tokenizer = real_postprocessor.tokenizer
+    pieces = (["▁", "b"], [], ["▁", "<0xC3>", "<0xA9>"], ["<unk>", "▁", "b"])
+    tokens = [[tokenizer.piece_to_id(p) for p in row] for row in pieces]
+    times = [[0.01 * i for i in range(len(row))] for row in tokens]
+    expected = [
+        postprocess_one(real_postprocessor, ids, ts)
+        for ids, ts in zip(tokens, times, strict=True)
+    ]
+    for repeats in (8, 2, 1):
+        texts, words = real_postprocessor(
+            [0.1] * (len(tokens) * repeats), tokens * repeats, times * repeats
+        )
+        assert list(zip(texts, words, strict=True)) == expected * repeats
+
+    for copy in (
+        pickle.loads(pickle.dumps(real_postprocessor)),
+        deepcopy(real_postprocessor),
+    ):
+        texts, words = copy([0.1] * len(tokens), tokens, times)
+        assert list(zip(texts, words, strict=True)) == expected
+
+
+def _check_decode_across_fork(processor: PostProcessor) -> None:
+    token = processor.tokenizer.piece_to_id("b")
+    args = ([0.1, 0.1], [[token], [token]], [[0.0], [0.0]])
+    expected = processor(*args)
+
+    def check_child() -> None:
+        assert processor(*args) == expected
+
+    child = multiprocessing.get_context("fork").Process(target=check_child)
+    child.start()
+    try:
+        child.join(timeout=10)
+        assert child.exitcode == 0
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join()
+        child.close()
+    assert processor(*args) == expected
+
+
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(), reason="requires fork"
+)
+def test_postprocessor_can_fork_after_batched_decode(
+    real_postprocessor: PostProcessor,
+) -> None:
+    # Fork in a fresh interpreter, isolated from threads started by other tests.
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=1, mp_context=ctx) as executor:
+        executor.submit(_check_decode_across_fork, real_postprocessor).result()
 
 
 def test_postprocessor_missing_standalone_marker_does_not_hide_unknown(
