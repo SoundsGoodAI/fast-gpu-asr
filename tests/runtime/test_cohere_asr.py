@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import cupy as cp
 import numpy as np
 import pytest
-from cuda.bindings.runtime import cudaError_t
+from cuda.bindings.runtime import cudaError_t, cudaStreamCaptureStatus
 from omegaconf import OmegaConf
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -351,6 +351,83 @@ def test_oom_releases_buffers_before_retry(
     assert asr.decoder.staged
 
 
+@pytest.mark.parametrize("invalidated", [False, True])
+def test_oom_during_compact_capture_allows_retry(
+    monkeypatch: pytest.MonkeyPatch, invalidated: bool
+) -> None:
+    asr = CohereASR.__new__(CohereASR)
+    decoder, _ = _make_fake_aed_decoder(monkeypatch, use_graphs=True)
+    asr.decoder = decoder
+    asr.stream = decoder.stream
+    asr.batch_size = decoder.capacity_batch
+    asr.encoder = Mock(return_value=_encode_specs([(5, 10, 3)], 1))
+    asr.tail_encoder = None
+    asr.tokenizer = Mock()
+    asr.tokenizer.decode_batch.return_value = ["ok"]
+    error = cp.cuda.memory.OutOfMemoryError(2, 1, 1)
+    execute = decoder.compact_decoder.execute_async_v3
+
+    def fail_during_capture(stream_ptr: int) -> bool:
+        if asr.stream.capturing:
+            assert decoder.compaction_cache is not None
+            asr.stream.invalidated = invalidated
+            raise error
+        return execute(stream_ptr)
+
+    def discard_capture(ptr: int) -> object:
+        assert ptr == asr.stream.ptr
+        graph = asr.stream.end_capture()
+        if asr.stream.invalidated:
+            asr.stream.invalidated = False
+            raise cp.cuda.runtime.CUDARuntimeError(
+                cudaError_t.cudaErrorStreamCaptureInvalidated
+            )
+        return graph
+
+    destroy = Mock()
+    with monkeypatch.context() as patch:
+        patch.setattr(decoder.compact_decoder, "execute_async_v3", fail_during_capture)
+        patch.setattr(cp.cuda.runtime, "streamEndCapture", discard_capture)
+        patch.setattr(cp.cuda.runtime, "graphDestroy", destroy)
+        with pytest.raises(type(error)) as caught:
+            asr.transcribe_chunks([noise(1)], [1])
+
+    assert caught.value is error
+    if invalidated:
+        destroy.assert_not_called()
+    else:
+        destroy.assert_called_once()
+    assert not asr.stream.capturing
+    assert not decoder.staged
+    assert decoder.compaction_cache is None
+    assert asr.transcribe_chunks([noise(1)], [1]) == ["ok"]
+    assert decoder.compaction_cache is not None
+    (tokens,) = asr.tokenizer.decode_batch.call_args.args[0]
+    assert len(tokens) == 10
+
+
+def test_oom_cleanup_failure_preserves_error_and_buffers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asr = CohereASR.__new__(CohereASR)
+    asr.decoder, _ = _make_fake_aed_decoder(monkeypatch, use_graphs=True)
+    asr.stream = asr.decoder.stream
+    asr.encoder, asr.tail_encoder = Mock(), None
+    scratch = asr.decoder.compaction_cache = object()
+    error = cp.cuda.memory.OutOfMemoryError(2, 1, 1)
+    monkeypatch.setattr(asr.decoder, "decode_batches", Mock(side_effect=error))
+    monkeypatch.setattr(
+        asr.stream, "synchronize", Mock(side_effect=RuntimeError("busy"))
+    )
+
+    with pytest.raises(type(error)) as caught:
+        asr.transcribe_chunks([noise(1)], [1])
+
+    assert caught.value is error
+    assert "busy" in error.__notes__[0]
+    assert asr.decoder.compaction_cache is scratch
+
+
 def test_non_oom_cuda_error_propagates_without_cleanup() -> None:
     asr = CohereASR.__new__(CohereASR)
     asr.stream = Mock()
@@ -434,6 +511,7 @@ def _make_fake_aed_decoder(
         def __init__(self) -> None:
             self.ptr = 1
             self.capturing = False
+            self.invalidated = False
             self.captured_ops: list[object] = []
 
         def __enter__(self) -> "FakeStream":
@@ -443,7 +521,18 @@ def _make_fake_aed_decoder(
             pass
 
         def synchronize(self) -> None:
-            pass
+            assert not self.capturing
+
+        def capture_status(
+            self, ptr: int
+        ) -> tuple[cudaError_t, cudaStreamCaptureStatus]:
+            assert ptr == self.ptr
+            status = cudaStreamCaptureStatus.cudaStreamCaptureStatusNone
+            if self.capturing and self.invalidated:
+                status = cudaStreamCaptureStatus.cudaStreamCaptureStatusInvalidated
+            elif self.capturing:
+                status = cudaStreamCaptureStatus.cudaStreamCaptureStatusActive
+            return cudaError_t.cudaSuccess, status
 
         def begin_capture(self) -> None:
             assert not self.capturing
@@ -510,6 +599,9 @@ def _make_fake_aed_decoder(
             return FakePool()
 
     stream = FakeStream()
+    monkeypatch.setattr(
+        cohere_asr_module.runtime, "cudaStreamIsCapturing", stream.capture_status
+    )
     context_log: list[dict[str, object]] = []
 
     class FakeContext:
