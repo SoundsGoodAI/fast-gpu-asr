@@ -262,16 +262,37 @@ class CohereASR:
                 and exc.status != runtime.cudaError_t.cudaErrorMemoryAllocation
             ):
                 raise
-            self._release_oom_buffers()
-            # A caller may keep the exception while retrying. Drop local views
-            # in the unwound frames without losing the original traceback.
-            traceback.clear_frames(exc.__traceback__)
+            try:
+                self._release_oom_buffers()
+            except Exception as cleanup_error:
+                exc.add_note(f"Cohere OOM cleanup failed: {cleanup_error}")
+            else:
+                # Only release local views after the stream has drained. A caller
+                # may keep the original exception while retrying.
+                traceback.clear_frames(exc.__traceback__)
             raise
         decoded = self.tokenizer.decode_batch(tokens, skip_special_tokens=True)
         return [text.strip() for text in decoded]
 
     def _release_oom_buffers(self) -> None:
         """Let the next call allocate scratch buffers for its own input sizes."""
+
+        # CuPy's is_capturing() raises if the capture has already been invalidated.
+        status, capture = runtime.cudaStreamIsCapturing(self.stream.ptr)
+        if status != runtime.cudaError_t.cudaSuccess:
+            raise ASRInferenceError(f"Failed to query CUDA stream capture: {status}.")
+        if capture != runtime.cudaStreamCaptureStatus.cudaStreamCaptureStatusNone:
+            # Discard the partial graph without allocating a graph executable.
+            try:
+                graph = cp.cuda.runtime.streamEndCapture(self.stream.ptr)
+            except cp.cuda.runtime.CUDARuntimeError as error:
+                if (
+                    error.status
+                    != runtime.cudaError_t.cudaErrorStreamCaptureInvalidated
+                ):
+                    raise
+            else:
+                cp.cuda.runtime.graphDestroy(graph)
 
         self.stream.synchronize()
         for encoder in (self.encoder, self.tail_encoder):
@@ -282,6 +303,7 @@ class CohereASR:
                 # TensorRT's workspace is allocated outside the CuPy pool.
                 encoder.context_memory, encoder.context_memory_size = None, 0
         self.decoder.staged.clear()
+        self.decoder.compaction_cache = None
 
     def encode(
         self, audios: list[np.ndarray]
