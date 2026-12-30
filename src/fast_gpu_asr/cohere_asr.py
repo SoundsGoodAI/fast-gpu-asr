@@ -3,6 +3,7 @@
 
 """Batched offline TensorRT pipeline for Cohere ASR (``cohere_asr_v2``) bundles."""
 
+import traceback
 import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
@@ -10,6 +11,7 @@ from threading import Lock
 
 import cupy as cp
 import numpy as np
+from cuda.bindings import runtime
 from omegaconf import OmegaConf
 from tokenizers import Tokenizer
 
@@ -249,9 +251,37 @@ class CohereASR:
         device and stream current.
         """
 
-        tokens = self.decoder.decode_batches(self.encode(audios), prompt_ids)
+        try:
+            tokens = self.decoder.decode_batches(self.encode(audios), prompt_ids)
+        except (
+            cp.cuda.memory.OutOfMemoryError,
+            cp.cuda.runtime.CUDARuntimeError,
+        ) as exc:
+            if (
+                isinstance(exc, cp.cuda.runtime.CUDARuntimeError)
+                and exc.status != runtime.cudaError_t.cudaErrorMemoryAllocation
+            ):
+                raise
+            self._release_oom_buffers()
+            # A caller may keep the exception while retrying. Drop local views
+            # in the unwound frames without losing the original traceback.
+            traceback.clear_frames(exc.__traceback__)
+            raise
         decoded = self.tokenizer.decode_batch(tokens, skip_special_tokens=True)
         return [text.strip() for text in decoded]
+
+    def _release_oom_buffers(self) -> None:
+        """Let the next call allocate scratch buffers for its own input sizes."""
+
+        self.stream.synchronize()
+        for encoder in (self.encoder, self.tail_encoder):
+            if encoder is not None:
+                # A captured graph still points at the old input and output.
+                encoder.cuda_graph = encoder.cuda_graph_shape = None
+                encoder.audio = encoder.audio_host = encoder.encoder_output = None
+                # TensorRT's workspace is allocated outside the CuPy pool.
+                encoder.context_memory, encoder.context_memory_size = None, 0
+        self.decoder.staged.clear()
 
     def encode(
         self, audios: list[np.ndarray]
